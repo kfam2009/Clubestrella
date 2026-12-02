@@ -69,10 +69,10 @@ class FollowOBS(OBS):
 # Ajustes que se cambian en vivo desde el panel: (mínimo, máximo, valor de fábrica).
 TUNING = {
     'speed': (.06, .45, .30),    # velocidad máxima del paneo (fracción del ancho por segundo)
-    'zoom': (1.1, 2.0, 1.4),     # cuánto cierra el plano
+    'zoom': (1.1, 2.0, 1.7),     # cuánto cierra el plano
     'open': (.55, .85, .68),     # qué tan repartido tiene que estar el juego para abrir (más alto = abre menos)
-    'height': (.40, .80, .66),   # altura del recorte dentro de la imagen
-    'side': (1.0, 2.0, 1.4),     # cuánto se va hacia la canasta cuando el juego está de un lado
+    'height': (.40, .80, .53),   # altura del recorte dentro de la imagen
+    'side': (1.0, 2.0, 1.0),     # cuánto se va hacia la canasta cuando el juego está de un lado
 }
 
 

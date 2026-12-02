@@ -6,7 +6,7 @@ Si el archivo nuevo tiene un error, se sigue usando el anterior.
 import numpy as np
 from PIL import Image, ImageDraw
 
-LOGIC_VERSION = '2026.12.02.7'
+LOGIC_VERSION = '2026.12.02.8'
 W, H = 320, 180
 
 
@@ -51,6 +51,9 @@ class Follower:
         self.opened_by_clock = False
         self.running_for = 0.
         self.stopped_for = 0.
+        self.on_court = 0.          # cuánta gente hay en la cancha ahora
+        self.typical = None         # cuánta gente hay normalmente con el juego corriendo
+        self.empty_for = 0.
 
     @staticmethod
     def clean(m):
@@ -84,6 +87,7 @@ class Follower:
         present = (np.abs(f - self.bg) > 28) & self.mask
         self.bg += np.where(present, .002, .03) * (f - self.bg)
         moving, present = self.clean(moving), self.clean(present)
+        self.on_court = float(present.sum())
         weight = present * self.presence_weight + moving
         if color_weight is not None:
             weight = weight * color_weight[1:-1, 1:-1]
@@ -111,12 +115,20 @@ class Follower:
         self.stopped_for = self.stopped_for + dt if wide else 0.
         self.wide_for = self.wide_for + dt if (not wide and spread > self.open_spread) else 0.
         self.tight_for = self.tight_for + dt if (not wide and spread < self.open_spread - .18) else 0.
-        if wide and self.stopped_for >= 2.0:          # un silbatazo corto no abre
+        # Gente en la cancha: con el juego corriendo se aprende cuánta hay normalmente.
+        if not wide and self.on_court > 0:
+            self.typical = self.on_court if self.typical is None else self.typical * .98 + self.on_court * .02
+        empty = self.typical is not None and self.on_court < self.typical * .35
+        self.empty_for = self.empty_for + dt if (wide and empty) else 0.
+        # Reloj parado: si la cancha queda casi vacía (tiempo muerto, fin del cuarto) abre.
+        # Si los jugadores siguen en la cancha (tiro libre) se queda cerrado mirando la llave.
+        # Sin haber visto juego todavía (no sabe cuánta gente es "normal"), abre como antes.
+        if wide and ((self.typical is not None and self.empty_for >= 3.0) or (self.typical is None and self.stopped_for >= 2.0)):
             if not self.opened:
                 self.opened, self.since_change = True, 0.
             self.opened_by_clock = True
         elif wide:
-            pass                                       # parada corta: se queda como está
+            pass
         elif self.opened and self.opened_by_clock:
             if self.running_for >= 1.5:
                 self.opened, self.opened_by_clock, self.since_change = False, False, 0.

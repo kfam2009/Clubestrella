@@ -72,11 +72,21 @@ class FollowerTests(unittest.TestCase):
         self.assertGreater(center, .55)
 
     def test_clock_stopped_opens_the_shot(self):
+        # Tiempo muerto: el reloj se para y los jugadores se van a los bancos (cancha vacía): abre.
         f = Follower(court_mask(FULL))
         self.run_frames(f, [players([])] * 5)
         self.run_frames(f, [players([40 + i % 3, 60, 80 - i % 2]) for i in range(150)])
-        _, width = self.run_frames(f, [players([40, 60, 80])] * 25, wide=True)
+        _, width = self.run_frames(f, [players([])] * 50, wide=True)
         self.assertGreater(width, .95)
+
+    def test_free_throw_stays_tight(self):
+        # Tiro libre: el reloj se para pero los jugadores quedan en la llave: no abre.
+        f = Follower(court_mask(FULL))
+        self.run_frames(f, [players([])] * 5)
+        self.run_frames(f, [players([40 + i % 3, 60, 80 - i % 2, 70, 50]) for i in range(150)])
+        center, width = self.run_frames(f, [players([45, 55, 65, 75, 85])] * 150, wide=True)
+        self.assertLess(width, .75)
+        self.assertLess(center, .45)
 
     def test_zoom_does_not_breathe(self):
         f = Follower(court_mask(FULL))
