@@ -6,7 +6,7 @@ Si el archivo nuevo tiene un error, se sigue usando el anterior.
 import numpy as np
 from PIL import Image, ImageDraw
 
-LOGIC_VERSION = '2026.12.02.2'
+LOGIC_VERSION = '2026.12.02.3'
 W, H = 320, 180
 
 
@@ -26,8 +26,8 @@ class Follower:
     - Zoom en dos posiciones (cerrado / abierto) con espera: no "respira".
     - Paneo lento con arranque y frenado suaves."""
 
-    def __init__(self, mask, fps=5, min_width=2 / 3, pan_speed=.14, pan_accel=.20, zoom_speed=.18,
-                 threshold=18, open_after=3.5, close_after=3.0, hold=8.0, presence_weight=.6, open_spread=.68, side_bias=1.0):
+    def __init__(self, mask, fps=5, min_width=2 / 3, pan_speed=.14, pan_accel=.20, zoom_speed=.35,
+                 threshold=18, open_after=3.5, close_after=2.0, hold=6.0, presence_weight=.6, open_spread=.68, side_bias=1.0):
         self.mask = mask
         self.fps = fps
         self.min_width = min_width          # 1,5x de zoom como máximo
@@ -48,6 +48,8 @@ class Follower:
         self.wide_for = self.tight_for = 0.
         self.target_center = .5
         self.history = []
+        self.opened_by_clock = False
+        self.running_for = 0.
 
     @staticmethod
     def clean(m):
@@ -73,7 +75,7 @@ class Follower:
         dt = 1 / self.fps
         cols = self.columns(frame)
         if cols is not None:
-            self.history = (self.history + [cols])[-int(self.fps * 2):]
+            self.history = (self.history + [cols])[-max(2, int(self.fps * 1.2)):]
         total = sum(self.history) if self.history else None
         spread = 1.
         if total is not None and total.sum() >= 40:
@@ -83,12 +85,19 @@ class Follower:
             self.target_center = min(max(.5 + (q(.5) - .5) * self.side_bias, 0.), 1.)
         else:
             self.target_center = .5
-        # Zoom: cambia solo si la situación se sostiene y después espera antes de volver a cambiar.
+        # Zoom: el reloj manda. Parado: abre enseguida. Cuando vuelve a correr: cierra en un segundo.
+        # Durante el juego, abrir o cerrar por cómo está repartido exige que se sostenga y espera entre cambios.
         self.since_change += dt
-        self.wide_for = self.wide_for + dt if (wide or spread > self.open_spread) else 0.
+        self.running_for = 0. if wide else self.running_for + dt
+        self.wide_for = self.wide_for + dt if (not wide and spread > self.open_spread) else 0.
         self.tight_for = self.tight_for + dt if (not wide and spread < self.open_spread - .18) else 0.
-        if wide and not self.opened:
-            self.opened, self.since_change = True, 0.        # reloj parado: abre enseguida
+        if wide:
+            if not self.opened:
+                self.opened, self.since_change = True, 0.
+            self.opened_by_clock = True
+        elif self.opened and self.opened_by_clock:
+            if self.running_for >= 1.0:
+                self.opened, self.opened_by_clock, self.since_change = False, False, 0.
         elif self.since_change >= self.hold:
             if not self.opened and self.wide_for >= self.open_after:
                 self.opened, self.since_change = True, 0.
