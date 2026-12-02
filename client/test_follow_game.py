@@ -144,6 +144,8 @@ class GameFollowerTests(unittest.TestCase):
         g.set_mode('follow')
         for _ in range(3):
             g.cycle(self.obs)
+            for _ in range(25):
+                g.move_step(self.obs, .04)
         self.assertIn('SetSceneItemTransform', self.obs.calls)
         self.assertEqual(self.obs.transform['boundsType'], 'OBS_BOUNDS_SCALE_INNER')
         self.assertIsNotNone(json.loads(self.path.read_text())['original'])
@@ -157,6 +159,8 @@ class GameFollowerTests(unittest.TestCase):
         g = self.make()
         g.set_mode('follow')
         g.cycle(self.obs)
+        for _ in range(10):
+            g.move_step(self.obs, .04)
         cropped = dict(self.obs.transform)
         self.assertEqual(cropped['boundsType'], 'OBS_BOUNDS_SCALE_INNER')
         # El lector se cierra siguiendo; al volver a abrirlo arranca en cámara fija y la restaura.
@@ -170,6 +174,8 @@ class GameFollowerTests(unittest.TestCase):
         g.set_mode('test')
         for _ in range(3):
             g.cycle(self.obs)
+            for _ in range(25):
+                g.move_step(self.obs, .04)
         self.assertNotIn('SetSceneItemTransform', self.obs.calls)
         self.assertTrue(g.snapshot()['status'].startswith('Probando'))
 
@@ -178,6 +184,8 @@ class GameFollowerTests(unittest.TestCase):
         g.set_mode('test')
         for _ in range(6):
             g.cycle(self.obs)
+            for _ in range(25):
+                g.move_step(self.obs, .04)
         self.assertGreater(g.snapshot()['width'], .95)
         self.assertIn('Reloj parado', g.snapshot()['status'])
 
@@ -215,6 +223,19 @@ class GameFollowerTests(unittest.TestCase):
         real = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(real)
         follow_game.logic = sys.modules['follow_logic'] = real
+
+    def test_movement_is_continuous(self):
+        g = self.make()
+        g.set_mode('follow')
+        g.cycle(self.obs)
+        g.target = (.35, 2 / 3)                                  # objetivo lejos: se acerca en pasos chicos
+        lefts = []
+        for _ in range(50):
+            g.move_step(self.obs, .04)
+            lefts.append(self.obs.transform['cropLeft'])
+        steps = [abs(b - a) for a, b in zip(lefts, lefts[1:])]
+        self.assertLess(max(steps), 60)                          # nunca un salto grande (de 1920 px)
+        self.assertGreaterEqual(sum(1 for d in steps if d), 15)  # se mueve en muchos pasos chicos
 
     def test_invalid_mode_is_rejected(self):
         with self.assertRaises(ValueError):

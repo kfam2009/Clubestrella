@@ -12,6 +12,7 @@ import base64
 import io
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -114,6 +115,10 @@ class GameFollower:
         self.center, self.width = .5, 1.
         self.stopped = threading.Event()
         self.applied = False
+        self.target = (.5, 1.)
+        self.place = None
+        self.move_lock = threading.Lock()
+        self.applied_key = None
 
     # --- estado guardado: si el lector se cierra siguiendo, al volver restaura la cámara ---
     def load(self):
@@ -237,6 +242,7 @@ class GameFollower:
         obs.request('SetSceneItemTransform', {'sceneName': scene, 'sceneItemId': item, 'sceneItemTransform': transform})
 
     def run(self):
+        threading.Thread(target=self.run_mover, daemon=True).start()
         obs = None
         while not self.stopped.is_set():
             try:
@@ -250,6 +256,7 @@ class GameFollower:
                 with self.lock:
                     self.connected = False
                     self.message = 'Sin conexión con OBS' if obs is None else str(exc)
+                    self.place = None
                 if obs:
                     try:
                         obs.close()
@@ -259,16 +266,19 @@ class GameFollower:
                 self.stopped.wait(3)
 
     def cycle(self, obs):
-        """Un segundo de trabajo: 5 análisis y 20 movimientos suaves del recorte."""
+        """Análisis: 5 veces por segundo decide hacia dónde ir. No mueve OBS (eso lo hace el otro hilo)."""
         mode = self.mode
         if mode != 'fixed':
             self.reload_logic_if_changed()
         if mode == 'fixed':
-            if self.original:
-                self.restore(obs)
+            with self.move_lock:
+                if self.original:
+                    self.restore(obs)
             with self.lock:
                 self.message = 'Cámara fija'
                 self.center, self.width = .5, 1.
+                self.target = (.5, 1.)
+                self.place = None
             self.follower = self.new_follower()
             self.reload_logic_if_changed()
             self.stopped.wait(.5)
@@ -277,30 +287,77 @@ class GameFollower:
         info = obs.request('GetSceneItemTransform', {'sceneName': scene, 'sceneItemId': item})['sceneItemTransform']
         video = obs.request('GetVideoSettings')
         canvas = (video['baseWidth'], video['baseHeight'])
-        if mode == 'follow' and not self.original:
-            with self.lock:
-                self.original = info      # se guarda antes del primer cambio
-                self.save()
-        if mode == 'test' and self.original:
-            self.restore(obs)
+        with self.move_lock:
+            if mode == 'follow' and not self.original:
+                with self.lock:
+                    self.original = info      # se guarda antes del primer cambio
+                    self.save()
+            if mode == 'test' and self.original:
+                self.restore(obs)
+        with self.lock:
+            self.place = (scene, item, info, canvas)
         for _ in range(5):
             if self.mode != mode or self.stopped.is_set():
                 return
             started = time.monotonic()
             wide = self.clock_stopped()
-            before = (self.center, self.width)
             target = self.follower.update(self.capture(obs), wide=wide)
-            # Entre análisis, el recorte se mueve en 4 pasos para que el deslizamiento sea parejo.
-            for step in range(1, 5):
-                c = before[0] + (target[0] - before[0]) * step / 4
-                w = before[1] + (target[1] - before[1]) * step / 4
-                with self.lock:
-                    self.center, self.width = c, w
-                    self.message = ('Probando · ' if mode == 'test' else '') + self.describe(wide)
-                if mode == 'follow':
-                    self.apply(obs, scene, item, info, canvas)
-                self.stopped.wait(max(0., started + step * .05 - time.monotonic()))
+            with self.lock:
+                self.target = target
+                self.message = ('Probando · ' if mode == 'test' else '') + self.describe(wide)
             self.stopped.wait(max(0., started + .2 - time.monotonic()))
+
+    def glide(self, dt, tau=.35):
+        """Acerca el recorte mostrado al objetivo con un movimiento continuo (sin escalones)."""
+        k = 1 - math.exp(-dt / tau)
+        with self.lock:
+            tc, tw = self.target
+            self.center += (tc - self.center) * k
+            self.width += (tw - self.width) * k
+            return self.center, self.width
+
+    def move_step(self, obs, dt):
+        """Un paso del movimiento: acerca el recorte y, en Seguir juego, se lo manda a OBS si cambió."""
+        if self.mode == 'fixed':
+            self.applied_key = None
+            return False
+        center, width = self.glide(dt)
+        with self.lock:
+            place = self.place
+        if self.mode != 'follow' or not place:
+            return False
+        scene, item, info, canvas = place
+        transform = logic.crop_transform(center, width, info['sourceWidth'], info['sourceHeight'],
+                                         canvas[0], canvas[1], self.vertical)
+        key = tuple(transform[k] for k in ('cropLeft', 'cropRight', 'cropTop', 'cropBottom'))
+        with self.move_lock:
+            # Solo con el modo y la cámara original guardada: nunca después de volver a fija.
+            if key == self.applied_key or self.mode != 'follow' or not self.original:
+                return False
+            obs.request('SetSceneItemTransform', {'sceneName': scene, 'sceneItemId': item, 'sceneItemTransform': transform})
+            self.applied_key = key
+            return True
+
+    def run_mover(self):
+        """Mueve el recorte en OBS 25 veces por segundo, parejo, con su propia conexión."""
+        obs, last = None, time.monotonic()
+        while not self.stopped.is_set():
+            now = time.monotonic()
+            dt, last = min(now - last, .2), now
+            try:
+                if self.mode == 'follow' and self.place and obs is None:
+                    obs = self.obs_factory()
+                self.move_step(obs, dt)
+            except Exception as exc:
+                logging.warning('Seguir juego (movimiento): %s', exc)
+                if obs:
+                    try:
+                        obs.close()
+                    except OSError:
+                        pass
+                obs, self.applied_key = None, None
+                self.stopped.wait(1)
+            self.stopped.wait(max(0., last + .04 - time.monotonic()))
 
     def close(self):
         self.stopped.set()
