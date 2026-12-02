@@ -182,7 +182,7 @@ class ClockTracker:
     def update(self,text,now):
         """Feeds one reading. Returns the value to show when the clock is stopped, else None."""
         value=clock_seconds(text);self.tenths='.' in text
-        self.recent=[(t,v) for t,v in self.recent if now-t<=2.5]+[(now,value)]
+        self.recent=[(t,v) for t,v in self.recent if now-t<=4.]+[(now,value)]
         same=[t for t,v in self.recent if v==value]
         if not self.running:
             # Starts when, after the stop, the board shows a lower value twice (2 of the last 3 readings).
@@ -211,6 +211,10 @@ class ClockTracker:
         if same and now-same[0]>=hold:
             since=[v for t,v in self.recent if t>=same[0]]
             if len(since)>=3 and since.count(value)>=len(since)*.7 and value>=guess+.1:
+                self.stop(value,now);return value
+            # Slow readers: the last two readings show the same second, far enough apart in time.
+            (t1,v1),(t2,v2)=self.recent[-2:] if len(self.recent)>=2 else ((0,None),(0,None))
+            if v1==v2==value and t2-t1>=hold-.1 and value>=guess+.1:
                 self.stop(value,now);return value
         last3=[v for _,v in self.recent[-3:]]
         if last3.count(value)>=2:
