@@ -1,0 +1,217 @@
+import base64
+import io
+import json
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+from PIL import Image
+
+from follow_game import Follower, GameFollower, court_mask, crop_transform, restorable, W, H
+
+FULL = [(0, 0), (1, 0), (1, 1), (0, 1)]
+
+
+def players(xs, y=120, floor=90):
+    """Cancha lisa con jugadores (rectángulos oscuros) en las columnas xs."""
+    frame = np.full((H, W), floor, np.uint8)
+    for x in xs:
+        frame[y - 12:y + 12, int(x) - 3:int(x) + 3] = 20
+    return frame
+
+
+class FollowerTests(unittest.TestCase):
+    def run_frames(self, follower, frames, wide=False):
+        out = None
+        for frame in frames:
+            out = follower.update(frame, wide=wide)
+        return out
+
+    def test_follows_the_side_where_the_players_are(self):
+        f = Follower(court_mask(FULL))
+        self.run_frames(f, [players([])] * 5)                    # aprende el piso vacío
+        frames = [players([40 + i % 3, 60 - i % 3, 80, 95 + i % 2, 70]) for i in range(150)]
+        center, width = self.run_frames(f, frames)
+        self.assertLess(center, .45)
+        self.assertLess(width, .75)
+
+    def test_static_players_keep_the_shot_when_two_run_away(self):
+        f = Follower(court_mask(FULL))
+        self.run_frames(f, [players([])] * 5)
+        self.run_frames(f, [players([250 + i % 3, 260, 270, 280 - i % 2, 290, 240, 265]) for i in range(150)])
+        # Tiro libre: siete quietos en la derecha, dos corriendo hacia la izquierda.
+        frames = [players([250, 260, 270, 280, 290, 240, 265, 200 - i * 2, 210 - i * 2]) for i in range(40)]
+        center, _ = self.run_frames(f, frames)
+        self.assertGreater(center, .55)
+
+    def test_clock_stopped_opens_the_shot(self):
+        f = Follower(court_mask(FULL))
+        self.run_frames(f, [players([])] * 5)
+        self.run_frames(f, [players([40 + i % 3, 60, 80 - i % 2]) for i in range(150)])
+        _, width = self.run_frames(f, [players([40, 60, 80])] * 25, wide=True)
+        self.assertGreater(width, .95)
+
+    def test_zoom_does_not_breathe(self):
+        f = Follower(court_mask(FULL))
+        self.run_frames(f, [players([])] * 5)
+        changes, last = 0, None
+        for i in range(400):
+            spread = [30, 300] if (i // 10) % 2 else [150 + i % 3, 160]  # alterna cada 2 s
+            _, w = f.update(players(spread + [100 + i % 4]))
+            state = w > .83
+            changes += last is not None and state != last
+            last = state
+        self.assertLessEqual(changes, 10)
+
+
+class TransformTests(unittest.TestCase):
+    def test_crop_fills_the_canvas(self):
+        t = crop_transform(.25, 2 / 3, 1920, 1080, 1280, 720, vertical=.66)
+        self.assertEqual(t['cropLeft'], 0)                       # no se pasa del borde
+        self.assertEqual(t['cropLeft'] + t['cropRight'], 640)
+        self.assertEqual(t['cropTop'] + t['cropBottom'], 360)
+        self.assertEqual((t['boundsWidth'], t['boundsHeight']), (1280., 720.))
+
+    def test_restore_skips_empty_bounds(self):
+        out = restorable({'positionX': 0, 'boundsType': 'OBS_BOUNDS_NONE', 'boundsWidth': 0, 'boundsHeight': 0,
+                          'sourceWidth': 1920, 'scaleX': .66})
+        self.assertNotIn('boundsWidth', out)
+        self.assertNotIn('sourceWidth', out)
+        self.assertEqual(out['scaleX'], .66)
+
+
+class FakeOBS:
+    def __init__(self):
+        self.calls = []
+        self.transform = {'positionX': 0., 'positionY': 0., 'rotation': 0., 'scaleX': 2 / 3, 'scaleY': 2 / 3,
+                          'alignment': 5, 'boundsType': 'OBS_BOUNDS_NONE', 'boundsAlignment': 0, 'boundsWidth': 0.,
+                          'boundsHeight': 0., 'cropLeft': 0, 'cropRight': 0, 'cropTop': 0, 'cropBottom': 0,
+                          'sourceWidth': 1920., 'sourceHeight': 1080., 'width': 1280., 'height': 720.}
+        self.n = 0
+
+    def request(self, kind, data=None):
+        self.calls.append(kind)
+        if kind == 'GetCurrentProgramScene':
+            return {'currentProgramSceneName': 'Escena'}
+        if kind == 'GetSceneItemList':
+            return {'sceneItems': [{'sourceName': 'camara 01', 'sceneItemId': 1}]}
+        if kind == 'GetSceneItemTransform':
+            return {'sceneItemTransform': dict(self.transform)}
+        if kind == 'SetSceneItemTransform':
+            self.transform.update(data['sceneItemTransform'])
+            return {}
+        if kind == 'GetVideoSettings':
+            return {'baseWidth': 1280, 'baseHeight': 720}
+        if kind == 'GetSourceScreenshot':
+            self.n += 1
+            buf = io.BytesIO()
+            Image.fromarray(players([40 + self.n % 3, 60, 80 - self.n % 2])).save(buf, format='JPEG')
+            return {'imageData': 'data:image/jpeg;base64,' + base64.b64encode(buf.getvalue()).decode()}
+        raise AssertionError(kind)
+
+    def close(self):
+        pass
+
+
+def feed(running=True):
+    return SimpleNamespace(lock=threading.Lock(), board_off=False, clock=SimpleNamespace(running=running))
+
+
+class GameFollowerTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = Path(self.dir.name) / 'state.json'
+        self.obs = FakeOBS()
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def make(self, running=True):
+        return GameFollower(feed(running), court=FULL, state_path=self.path, obs_factory=lambda: self.obs)
+
+    def test_starts_fixed_and_does_not_touch_obs(self):
+        g = self.make()
+        g.cycle(self.obs)
+        self.assertNotIn('SetSceneItemTransform', self.obs.calls)
+        self.assertEqual(g.snapshot()['mode'], 'fixed')
+
+    def test_follow_saves_original_and_fixed_restores_it(self):
+        g = self.make()
+        g.set_mode('follow')
+        for _ in range(3):
+            g.cycle(self.obs)
+        self.assertIn('SetSceneItemTransform', self.obs.calls)
+        self.assertEqual(self.obs.transform['boundsType'], 'OBS_BOUNDS_SCALE_INNER')
+        self.assertIsNotNone(json.loads(self.path.read_text())['original'])
+        g.set_mode('fixed')
+        g.cycle(self.obs)
+        self.assertEqual(self.obs.transform['boundsType'], 'OBS_BOUNDS_NONE')
+        self.assertEqual(self.obs.transform['cropLeft'], 0)
+        self.assertIsNone(json.loads(self.path.read_text())['original'])
+
+    def test_restart_after_a_crash_restores_the_camera(self):
+        g = self.make()
+        g.set_mode('follow')
+        g.cycle(self.obs)
+        cropped = dict(self.obs.transform)
+        self.assertEqual(cropped['boundsType'], 'OBS_BOUNDS_SCALE_INNER')
+        # El lector se cierra siguiendo; al volver a abrirlo arranca en cámara fija y la restaura.
+        again = self.make()
+        self.assertEqual(again.snapshot()['mode'], 'fixed')
+        again.cycle(self.obs)
+        self.assertEqual(self.obs.transform['boundsType'], 'OBS_BOUNDS_NONE')
+
+    def test_test_mode_never_moves_obs(self):
+        g = self.make()
+        g.set_mode('test')
+        for _ in range(3):
+            g.cycle(self.obs)
+        self.assertNotIn('SetSceneItemTransform', self.obs.calls)
+        self.assertTrue(g.snapshot()['status'].startswith('Probando'))
+
+    def test_clock_stopped_keeps_full_shot(self):
+        g = self.make(running=False)
+        g.set_mode('test')
+        for _ in range(6):
+            g.cycle(self.obs)
+        self.assertGreater(g.snapshot()['width'], .95)
+        self.assertIn('Reloj parado', g.snapshot()['status'])
+
+    def test_invalid_mode_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.make().set_mode('borrar')
+
+
+class EndpointTests(unittest.TestCase):
+    def test_only_the_panel_can_change_the_mode(self):
+        import urllib.request, urllib.error
+        from agent import local_server
+        from unittest.mock import MagicMock
+        follower = MagicMock()
+        follower.set_mode.side_effect = lambda mode: {'mode': mode}
+        feed = MagicMock()
+        uplink = SimpleNamespace(config={'cloud_url': ''}, message='')
+        server = local_server(feed, uplink, MagicMock(), 0, follower)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            def post(origin):
+                req = urllib.request.Request(f'http://127.0.0.1:{port}/api/follow', data=b'{"mode":"follow"}', method='POST',
+                                             headers={'Content-Type': 'application/json', 'Origin': origin})
+                try:
+                    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=5) as r:
+                        return r.status, json.loads(r.read())
+                except urllib.error.HTTPError as e:
+                    return e.code, None
+            self.assertEqual(post('http://evil.example')[0], 403)
+            follower.set_mode.assert_not_called()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+if __name__ == '__main__':
+    unittest.main()

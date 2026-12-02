@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from core import Feed, OBS
 from continuous_video import ContinuousVideo
 from obs_control import GraphicControl,make_control_server
+from follow_game import GameFollower
 from program_preview import ProgramPreview
 
 ROOT = Path(__file__).resolve().parent
@@ -76,7 +77,7 @@ class Uplink:
             if self.message!='Datos enviados a Render':time.sleep(1)
 
 
-def local_server(feed,uplink,game,port):
+def local_server(feed,uplink,game,port,follower=None):
     page='''<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Club Estrella - Lector local</title><style>body{margin:32px auto;max-width:850px;padding:0 20px;background:#101620;color:#eef2f8;font:16px Arial}h1{color:#ffd348}section{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}section div{padding:20px 10px;background:#1d2939;border-radius:10px}strong{display:block;margin-top:12px;font-size:34px}img{width:100%;max-height:300px;object-fit:contain;background:#080b10;margin:20px 0}a{color:#76e4b2}.stale{opacity:.45}@media(max-width:500px){section{grid-template-columns:1fr 1fr}}</style>
 <h1>Club Estrella · lector local</h1><p id="status">Conectando con OBS local...</p><p id="cloud"></p>
@@ -108,11 +109,22 @@ def local_server(feed,uplink,game,port):
             super().end_headers()
         def do_OPTIONS(self):
             if self.headers.get('Origin') not in allowed_origins:self.send_error(403);return
-            if self.path.split('?',1)[0] not in ('/api/state','/api/events','/board.png','/game.jpg'):self.send_error(404);return
+            if self.path.split('?',1)[0] not in ('/api/state','/api/events','/board.png','/game.jpg','/api/follow'):self.send_error(404);return
             self.send_response(204)
-            self.send_header('Access-Control-Allow-Methods','GET, OPTIONS')
+            self.send_header('Access-Control-Allow-Methods','GET, POST, OPTIONS')
+            self.send_header('Access-Control-Allow-Headers','Content-Type')
             self.send_header('Access-Control-Allow-Private-Network','true')
             self.end_headers()
+        def do_POST(self):
+            # Seguir juego: solo desde el panel (esta PC o el panel en Render), nunca desde otra página.
+            if self.path!='/api/follow' or not follower:self.send_error(404);return
+            if self.headers.get('Origin') not in allowed_origins or self.headers.get('Content-Type')!='application/json':self.send_error(403);return
+            try:
+                length=int(self.headers.get('Content-Length','0'))
+                if not 0<length<=200:raise ValueError()
+                data=json.dumps(follower.set_mode(json.loads(self.rfile.read(length)).get('mode'))).encode()
+            except Exception:self.send_error(400);return
+            self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Cache-Control','no-store');self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
         def do_GET(self):
             origin=self.headers.get('Origin')
             if origin and origin not in allowed_origins:self.send_error(403);return
@@ -121,6 +133,7 @@ def local_server(feed,uplink,game,port):
             if route in ('/','/index.html'):data=page.encode();kind='text/html; charset=utf-8'
             elif route=='/api/state':
                 state=feed.snapshot();state.update(game.snapshot());state['uplink']=uplink.message
+                if follower:state['follow']=follower.snapshot()
                 data=json.dumps(state).encode();kind='application/json'
             elif route=='/board.png':
                 with feed.lock:data=feed.board
@@ -135,6 +148,7 @@ def local_server(feed,uplink,game,port):
                 try:
                     while True:
                         state=feed.snapshot();state.update(game.snapshot());state['uplink']=uplink.message
+                        if follower:state['follow']=follower.snapshot()
                         self.wfile.write(('data: '+json.dumps(state)+'\n\n').encode());self.wfile.flush()
                         with feed.lock:feed.lock.wait_for(lambda:feed.revision!=state['revision'],timeout=1)
                 except (OSError,ConnectionError):pass
@@ -158,7 +172,8 @@ def main():
     uplink=Uplink(feed,config)
     game=ContinuousVideo(feed.args,OBS,ROOT) if config.get('monitor_mode','program')=='camera' else ProgramPreview(feed.args,OBS)
     port=int(config.get('local_port',8771))
-    server=local_server(feed,uplink,game,port)
+    follower=GameFollower(feed,port=config['obs_port'],source=config.get('game_source','camara 01'),court=config.get('follow_court'),vertical=float(config.get('follow_vertical',.66)))
+    server=local_server(feed,uplink,game,port,follower)
     control_server=None
     try:
         graphic=GraphicControl(port=config['obs_port']);graphic_url=f'http://127.0.0.1:{port}/graphics.html'
@@ -171,13 +186,14 @@ def main():
     if not args.local_only:threading.Thread(target=uplink.run,daemon=True).start()
     else:uplink.message='Panel local · activo'
     threading.Thread(target=game.run,daemon=True).start()
+    threading.Thread(target=follower.run,daemon=True).start()
     address=f'http://127.0.0.1:{port}/'
     print('Lector activo: '+address,flush=True)
     if not args.no_browser:webbrowser.open(address)
     try:server.serve_forever()
     except KeyboardInterrupt:pass
     finally:
-        game.close();server.server_close()
+        game.close();follower.close();server.server_close()
         if control_server:control_server.shutdown();control_server.server_close()
 
 

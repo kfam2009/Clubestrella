@@ -66,6 +66,7 @@ function acceptFeed(live, local=false) {
     if (node) {node.textContent = state[key];node.classList.toggle('value-stale',!live.fields?.[key]?.valid);}
   }
   updateMonitors(live);
+  updateFollow(live.follow);
 }
 function updateMonitors(live) {
   if(remoteMonitorsActive && !live.gameMode)return;
@@ -290,3 +291,39 @@ const stageSizeObserver=new ResizeObserver(entries=>{
  if(changed)fitStage();
 });
 document.querySelectorAll('.stage-frame').forEach(frame=>stageSizeObserver.observe(frame));
+
+// Seguir juego: cámara fija, seguir la jugada o probar sin salir al aire. Solo con el lector de esta PC.
+const followActions=document.getElementById('followActions');
+const followStatus=document.getElementById('followStatus');
+let followMode='',followBusy=false;
+function followFrame(follow){
+ const image=document.getElementById('gamePreview');const box=image?.parentElement;if(!box)return;
+ let frame=box.querySelector('.follow-frame');
+ if(!follow||follow.mode!=='test'||image.hidden){frame?.remove();return;}
+ if(!frame){frame=document.createElement('div');frame.className='follow-frame';box.append(frame);}
+ // La imagen se muestra con object-fit: contain; el recuadro se ubica sobre la imagen visible.
+ const bw=box.clientWidth,bh=box.clientHeight,ratio=(image.naturalWidth||16)/(image.naturalHeight||9);
+ const iw=Math.min(bw,bh*ratio),ih=iw/ratio,ox=(bw-iw)/2,oy=(bh-ih)/2;
+ const w=follow.width,h=follow.width,top=Math.min(Math.max(follow.vertical-h/2,0),1-h);
+ frame.style.left=(ox+(follow.center-w/2)*iw)+'px';frame.style.top=(oy+top*ih)+'px';
+ frame.style.width=(w*iw)+'px';frame.style.height=(h*ih)+'px';
+}
+function updateFollow(follow){
+ if(!followActions)return;
+ if(!follow){followActions.hidden=true;return;}
+ followActions.hidden=false;followMode=follow.mode;
+ followActions.querySelectorAll('[data-follow-mode]').forEach(button=>{
+  const on=button.dataset.followMode===follow.mode;button.setAttribute('aria-pressed',String(on));button.disabled=followBusy;
+ });
+ followStatus.textContent=follow.connected?follow.status:'Seguir juego sin conexión con OBS';
+ followFrame(follow);
+}
+followActions?.addEventListener('click',async event=>{
+ const button=event.target.closest('[data-follow-mode]');if(!button||followBusy||button.dataset.followMode===followMode)return;
+ followBusy=true;followActions.querySelectorAll('button').forEach(b=>b.disabled=true);
+ try{
+  const r=await fetch('http://127.0.0.1:8771/api/follow',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:button.dataset.followMode}),signal:AbortSignal.timeout(5000)});
+  if(!r.ok)throw Error();followBusy=false;updateFollow(await r.json());
+ }catch{followStatus.textContent='No se pudo cambiar la cámara de juego';}
+ finally{followBusy=false;followActions.querySelectorAll('button').forEach(b=>b.disabled=false);}
+});
