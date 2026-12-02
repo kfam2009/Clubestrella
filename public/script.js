@@ -14,6 +14,7 @@ if (liveMode) for (const key of liveKeys) state[key] = defaults[key];
 let lastFeed = null, lastEvent = 0, polling = false;
 let remoteMonitorsActive = false, lastLocalEvent = 0;
 let programStream=null;
+let gameStatusHoldUntil=0; // un mensaje de error del video fluido queda visible unos segundos
 
 function render() {
   document.querySelectorAll('[data-bind]').forEach(node => {
@@ -81,7 +82,7 @@ function updateMonitors(live) {
     customElements.whenDefined('club-game').then(() => { player.src = '/video/ws'; });
   }
   if (continuous && game) game.hidden = true;
-  if (gameStatus && !continuous && !programStream) gameStatus.textContent = live.gameConnected ? (live.gameView === 'program' ? 'Programa · sin audio' : 'Capturas de respaldo') : 'Sin actualización';
+  if (gameStatus && !continuous && !programStream && Date.now() > gameStatusHoldUntil) gameStatus.textContent = live.gameConnected ? (live.gameView === 'program' ? 'Programa · sin audio' : 'Capturas de respaldo') : 'Sin actualización';
   if (gameStatus && continuous && !live.gameReady) gameStatus.textContent = live.gameStatus || 'Preparando video continuo';
   if (game && !continuous && !programStream) {
     game.classList.toggle('value-stale', !live.gameConnected);
@@ -274,6 +275,7 @@ function mountProgramVideo(){
    programStream.getVideoTracks()[0]?.addEventListener('ended',()=>{stopPreview();if(status)status.textContent='Se desconectó el video de OBS';},{once:true});
   }catch(error){
    acquired?.getTracks().forEach(track=>track.stop());stopPreview();
+   gameStatusHoldUntil=Date.now()+10000;
    if(status)status.textContent=error.name==='NotAllowedError'?'Permití el acceso a cámaras para ver OBS.':error.message||'No se pudo abrir el video de OBS.';
   }finally{button.disabled=false;}
  });
