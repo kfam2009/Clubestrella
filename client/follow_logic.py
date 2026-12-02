@@ -6,7 +6,7 @@ Si el archivo nuevo tiene un error, se sigue usando el anterior.
 import numpy as np
 from PIL import Image, ImageDraw
 
-LOGIC_VERSION = '2026.12.02.1'
+LOGIC_VERSION = '2026.12.02.2'
 W, H = 320, 180
 
 
@@ -27,7 +27,7 @@ class Follower:
     - Paneo lento con arranque y frenado suaves."""
 
     def __init__(self, mask, fps=5, min_width=2 / 3, pan_speed=.14, pan_accel=.20, zoom_speed=.18,
-                 threshold=18, open_after=3.5, close_after=3.0, hold=8.0, presence_weight=.6, open_spread=.68):
+                 threshold=18, open_after=3.5, close_after=3.0, hold=8.0, presence_weight=.6, open_spread=.68, side_bias=1.0):
         self.mask = mask
         self.fps = fps
         self.min_width = min_width          # 1,5x de zoom como máximo
@@ -38,6 +38,7 @@ class Follower:
         self.open_after, self.close_after, self.hold = open_after, close_after, hold
         self.presence_weight = presence_weight
         self.open_spread = open_spread      # cuánto repartido tiene que estar el juego para abrir
+        self.side_bias = side_bias          # >1: con el juego de un lado, el recorte se va más hacia esa canasta
         self.prev = None
         self.bg = None
         self.center, self.velocity = .5, 0.
@@ -79,7 +80,7 @@ class Follower:
             cdf = np.cumsum(total) / total.sum()
             q = lambda p: (np.searchsorted(cdf, p) + 1) / (len(total) + 2)
             spread = q(.90) - q(.10)
-            self.target_center = q(.5)
+            self.target_center = min(max(.5 + (q(.5) - .5) * self.side_bias, 0.), 1.)
         else:
             self.target_center = .5
         # Zoom: cambia solo si la situación se sostiene y después espera antes de volver a cambiar.
@@ -99,7 +100,11 @@ class Follower:
         half = self.width / 2
         goal = min(max(self.target_center, half), 1 - half)
         error = goal - self.center
-        desired = 0. if abs(error) < .05 else float(np.clip(error * .8, -self.pan_speed, self.pan_speed))
+        # Contra un borde va hasta el final (que la canasta quede bien adentro); en el medio, zona muerta.
+        at_edge = goal <= half + 1e-6 or goal >= 1 - half - 1e-6
+        dead = .005 if at_edge else .05
+        desired = 0. if abs(error) < dead else float(np.clip(error * .8 if not at_edge else np.sign(error) * max(abs(error) * .8, .03),
+                                                                  -self.pan_speed, self.pan_speed))
         if abs(error) <= self.velocity ** 2 / (2 * self.pan_accel) and np.sign(error) == np.sign(self.velocity):
             desired = 0.
         self.velocity += float(np.clip(desired - self.velocity, -self.pan_accel * dt, self.pan_accel * dt))

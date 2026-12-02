@@ -72,6 +72,7 @@ TUNING = {
     'zoom': (1.1, 2.0, 1.4),     # cuánto cierra el plano
     'open': (.55, .85, .68),     # qué tan repartido tiene que estar el juego para abrir (más alto = abre menos)
     'height': (.40, .80, .66),   # altura del recorte dentro de la imagen
+    'side': (1.0, 2.0, 1.4),     # cuánto se va hacia la canasta cuando el juego está de un lado
 }
 
 
@@ -153,7 +154,7 @@ class GameFollower:
     def new_follower(self):
         t = self.tuning
         return logic.Follower(self.mask, min_width=1 / t['zoom'], pan_speed=t['speed'], pan_accel=accel(t['speed']),
-                              open_spread=t['open'])
+                              open_spread=t['open'], side_bias=t['side'])
 
     def set_tuning(self, values):
         """Cambia los ajustes en vivo, sin perder lo que el seguimiento ya aprendió del piso."""
@@ -162,6 +163,7 @@ class GameFollower:
             f, t = self.follower, self.tuning
             f.min_width, f.pan_speed, f.open_spread = 1 / t['zoom'], t['speed'], t['open']
             f.pan_accel = accel(t['speed'])
+            f.side_bias = t['side']
             self.save()
         return self.snapshot()
 
@@ -184,7 +186,8 @@ class GameFollower:
             spec.loader.exec_module(fresh)
             mask = fresh.court_mask(self.court)
             follower = fresh.Follower(mask, min_width=1 / self.tuning['zoom'], pan_speed=self.tuning['speed'],
-                                      pan_accel=accel(self.tuning['speed']), open_spread=self.tuning['open'])
+                                      pan_accel=accel(self.tuning['speed']), open_spread=self.tuning['open'],
+                                      side_bias=self.tuning['side'])
         except Exception as exc:
             logging.warning('follow_logic.py con error, se sigue usando la version anterior: %s', exc)
             return

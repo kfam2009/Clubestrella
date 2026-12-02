@@ -322,7 +322,7 @@ function updateFollow(follow){
  showTuning(follow);
 }
 // Ajustes en vivo: se ven al instante en el recuadro de Probar y quedan guardados en esta PC.
-const tuningText={speed:v=>Math.round(v*100)+'%',zoom:v=>Number(v).toFixed(2)+'x',open:v=>v<.62?'abre más':v>.75?'abre menos':'normal',height:v=>Math.round(v*100)+'%'};
+const tuningText={speed:v=>Math.round(v*100)+'%',zoom:v=>Number(v).toFixed(2)+'x',open:v=>v<.62?'abre más':v>.75?'abre menos':'normal',height:v=>Math.round(v*100)+'%',side:v=>v<1.05?'centrado':Math.round((v-1)*100)+'%'};
 let tuningTimer=0,tuningTouched=0;
 function showTuning(follow){
  if(!follow.tuning||!follow.limits)return;
