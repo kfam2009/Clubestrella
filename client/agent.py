@@ -121,8 +121,11 @@ def local_server(feed,uplink,game,port,follower=None):
             if self.headers.get('Origin') not in allowed_origins or self.headers.get('Content-Type')!='application/json':self.send_error(403);return
             try:
                 length=int(self.headers.get('Content-Length','0'))
-                if not 0<length<=200:raise ValueError()
-                data=json.dumps(follower.set_mode(json.loads(self.rfile.read(length)).get('mode'))).encode()
+                if not 0<length<=400:raise ValueError()
+                body=json.loads(self.rfile.read(length))
+                if not isinstance(body,dict):raise ValueError()
+                result=follower.set_tuning(body['tuning']) if 'tuning' in body else follower.set_mode(body.get('mode'))
+                data=json.dumps(result).encode()
             except Exception:self.send_error(400);return
             self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Cache-Control','no-store');self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
         def do_GET(self):

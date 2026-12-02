@@ -10,7 +10,8 @@ from types import SimpleNamespace
 import numpy as np
 from PIL import Image
 
-from follow_game import Follower, GameFollower, court_mask, crop_transform, restorable, W, H
+from follow_game import GameFollower, restorable, W, H
+from follow_logic import Follower, court_mask, crop_transform
 
 FULL = [(0, 0), (1, 0), (1, 1), (0, 1)]
 
@@ -179,6 +180,41 @@ class GameFollowerTests(unittest.TestCase):
             g.cycle(self.obs)
         self.assertGreater(g.snapshot()['width'], .95)
         self.assertIn('Reloj parado', g.snapshot()['status'])
+
+    def test_tuning_is_validated_saved_and_applied_live(self):
+        g = self.make()
+        g.set_tuning({'speed': .2, 'zoom': 9})                 # zoom fuera de rango: se limita
+        self.assertEqual(g.tuning['zoom'], 2.0)
+        self.assertAlmostEqual(g.follower.min_width, .5)
+        self.assertEqual(g.follower.pan_speed, .2)
+        self.assertEqual(json.loads(self.path.read_text())['tuning']['speed'], .2)
+        self.assertEqual(self.make().tuning['speed'], .2)       # se recuerda al volver a abrir
+        for bad in ({'borrar': 1}, {'speed': 'rapido'}, {'zoom': True}):
+            with self.assertRaises(ValueError):
+                g.set_tuning(bad)
+
+    def test_logic_file_is_reloaded_and_a_broken_one_is_ignored(self):
+        import follow_game, os, shutil, time as _time
+        src = Path(follow_game.LOGIC_PATH)
+        copy = Path(self.dir.name) / 'follow_logic.py'
+        shutil.copy(src, copy)
+        g = GameFollower(feed(), court=FULL, state_path=self.path, obs_factory=lambda: self.obs, logic_path=copy)
+        original = g.follower
+        copy.write_text(src.read_text() + '\nthis is not python(\n')
+        os.utime(copy, (_time.time() + 5, _time.time() + 5))
+        g.reload_logic_if_changed()
+        self.assertIs(g.follower, original)                     # con error: sigue con el anterior
+        copy.write_text(src.read_text().replace("LOGIC_VERSION = '", "LOGIC_VERSION = 'nueva-"))
+        os.utime(copy, (_time.time() + 10, _time.time() + 10))
+        g.reload_logic_if_changed()
+        self.assertIsNot(g.follower, original)                  # archivo bueno: se toma solo
+        self.assertTrue(g.snapshot()['version'].startswith('nueva-'))
+        # Deja el módulo real para los demás tests.
+        import importlib.util, sys
+        spec = importlib.util.spec_from_file_location('follow_logic', src)
+        real = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(real)
+        follow_game.logic = sys.modules['follow_logic'] = real
 
     def test_invalid_mode_is_rejected(self):
         with self.assertRaises(ValueError):

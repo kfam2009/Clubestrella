@@ -1,0 +1,123 @@
+"""Lógica de Seguir juego: dónde está el juego y qué recorte mostrar.
+
+Este archivo se puede reemplazar con el lector abierto: se toma solo en unos segundos.
+Si el archivo nuevo tiene un error, se sigue usando el anterior.
+"""
+import numpy as np
+from PIL import Image, ImageDraw
+
+LOGIC_VERSION = '2026.12.02.1'
+W, H = 320, 180
+
+
+def court_mask(polygon, exclude=()):
+    m = Image.new('L', (W, H), 0)
+    d = ImageDraw.Draw(m)
+    d.polygon([(x * W, y * H) for x, y in polygon], fill=255)
+    for x0, y0, x1, y1 in exclude:
+        d.rectangle((x0 * W, y0 * H, x1 * W, y1 * H), fill=0)
+    return np.asarray(m) > 0
+
+
+class Follower:
+    """Recorte que acompaña el juego como un camarógrafo tranquilo.
+
+    - Sigue dónde están los jugadores (quietos o no) y dónde se mueve el juego.
+    - Zoom en dos posiciones (cerrado / abierto) con espera: no "respira".
+    - Paneo lento con arranque y frenado suaves."""
+
+    def __init__(self, mask, fps=5, min_width=2 / 3, pan_speed=.14, pan_accel=.20, zoom_speed=.18,
+                 threshold=18, open_after=3.5, close_after=3.0, hold=8.0, presence_weight=.6, open_spread=.68):
+        self.mask = mask
+        self.fps = fps
+        self.min_width = min_width          # 1,5x de zoom como máximo
+        self.pan_speed = pan_speed          # fracción del ancho por segundo
+        self.pan_accel = pan_accel
+        self.zoom_speed = zoom_speed
+        self.threshold = threshold
+        self.open_after, self.close_after, self.hold = open_after, close_after, hold
+        self.presence_weight = presence_weight
+        self.open_spread = open_spread      # cuánto repartido tiene que estar el juego para abrir
+        self.prev = None
+        self.bg = None
+        self.center, self.velocity = .5, 0.
+        self.width = 1.
+        self.opened = True
+        self.since_change = 99.
+        self.wide_for = self.tight_for = 0.
+        self.target_center = .5
+        self.history = []
+
+    @staticmethod
+    def clean(m):
+        # Quita puntos sueltos (ruido de compresión): exige vecinos marcados.
+        return m[1:-1, 1:-1] & (m[:-2, 1:-1] | m[2:, 1:-1]) & (m[1:-1, :-2] | m[1:-1, 2:])
+
+    def columns(self, frame):
+        f = frame.astype(np.float32)
+        if self.prev is None:
+            self.prev, self.bg = frame, f.copy()
+            return None
+        moving = (np.abs(frame.astype(np.int16) - self.prev.astype(np.int16)) > self.threshold) & self.mask
+        self.prev = frame
+        # Piso vacío aprendido: se actualiza rápido donde no hay nadie y muy lento donde hay
+        # alguien, así un jugador quieto en un tiro libre sigue contando como jugador.
+        present = (np.abs(f - self.bg) > 28) & self.mask
+        self.bg += np.where(present, .002, .03) * (f - self.bg)
+        moving, present = self.clean(moving), self.clean(present)
+        return present.sum(axis=0) * self.presence_weight + moving.sum(axis=0)
+
+    def update(self, frame, wide=False):
+        """frame: imagen gris 320x180. wide=True abre al plano completo (reloj parado)."""
+        dt = 1 / self.fps
+        cols = self.columns(frame)
+        if cols is not None:
+            self.history = (self.history + [cols])[-int(self.fps * 2):]
+        total = sum(self.history) if self.history else None
+        spread = 1.
+        if total is not None and total.sum() >= 40:
+            cdf = np.cumsum(total) / total.sum()
+            q = lambda p: (np.searchsorted(cdf, p) + 1) / (len(total) + 2)
+            spread = q(.90) - q(.10)
+            self.target_center = q(.5)
+        else:
+            self.target_center = .5
+        # Zoom: cambia solo si la situación se sostiene y después espera antes de volver a cambiar.
+        self.since_change += dt
+        self.wide_for = self.wide_for + dt if (wide or spread > self.open_spread) else 0.
+        self.tight_for = self.tight_for + dt if (not wide and spread < self.open_spread - .18) else 0.
+        if wide and not self.opened:
+            self.opened, self.since_change = True, 0.        # reloj parado: abre enseguida
+        elif self.since_change >= self.hold:
+            if not self.opened and self.wide_for >= self.open_after:
+                self.opened, self.since_change = True, 0.
+            elif self.opened and self.tight_for >= self.close_after:
+                self.opened, self.since_change = False, 0.
+        goal_w = 1. if self.opened else self.min_width
+        self.width += float(np.clip(goal_w - self.width, -self.zoom_speed * dt, self.zoom_speed * dt))
+        # Paneo con zona muerta, velocidad máxima y aceleración limitada.
+        half = self.width / 2
+        goal = min(max(self.target_center, half), 1 - half)
+        error = goal - self.center
+        desired = 0. if abs(error) < .05 else float(np.clip(error * .8, -self.pan_speed, self.pan_speed))
+        if abs(error) <= self.velocity ** 2 / (2 * self.pan_accel) and np.sign(error) == np.sign(self.velocity):
+            desired = 0.
+        self.velocity += float(np.clip(desired - self.velocity, -self.pan_accel * dt, self.pan_accel * dt))
+        self.center += self.velocity * dt
+        if self.center < half:
+            self.center, self.velocity = half, max(self.velocity, 0.)
+        if self.center > 1 - half:
+            self.center, self.velocity = 1 - half, min(self.velocity, 0.)
+        return self.center, self.width
+
+
+def crop_transform(center, width, source_w, source_h, canvas_w, canvas_h, vertical=.66):
+    """Transformación de OBS que muestra el recorte (centro y ancho en fracciones) llenando la pantalla."""
+    cw, ch = width * source_w, width * source_h
+    left = min(max(center * source_w - cw / 2, 0), source_w - cw)
+    top = min(max(vertical * source_h - ch / 2, 0), source_h - ch)
+    return {'positionX': 0., 'positionY': 0., 'rotation': 0., 'alignment': 5,
+            'boundsType': 'OBS_BOUNDS_SCALE_INNER', 'boundsAlignment': 0,
+            'boundsWidth': float(canvas_w), 'boundsHeight': float(canvas_h),
+            'cropLeft': int(round(left)), 'cropRight': int(round(source_w - left - cw)),
+            'cropTop': int(round(top)), 'cropBottom': int(round(source_h - top - ch))}

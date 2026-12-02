@@ -17,12 +17,18 @@ import threading
 import time
 from pathlib import Path
 
+import importlib
+import importlib.util
+import sys
+
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image
 
 from core import OBS
+import follow_logic as logic
 
-W, H = 320, 180
+W, H = logic.W, logic.H
+LOGIC_PATH = Path(logic.__file__)
 MODES = ('fixed', 'follow', 'test')
 STATE_PATH = Path(__file__).with_name('.follow-state.json')
 # Cancha vista por la cámara amplia actual del club, en fracciones de la imagen (x, y).
@@ -30,118 +36,6 @@ DEFAULT_COURT = [(.06, .36), (.95, .36), (1., .75), (1., 1.), (0., 1.), (0., .72
 TRANSFORM_KEYS = ('positionX', 'positionY', 'rotation', 'scaleX', 'scaleY', 'alignment', 'boundsType',
                   'boundsAlignment', 'boundsWidth', 'boundsHeight', 'cropLeft', 'cropRight', 'cropTop',
                   'cropBottom', 'cropToBounds')
-
-
-def court_mask(polygon, exclude=()):
-    m = Image.new('L', (W, H), 0)
-    d = ImageDraw.Draw(m)
-    d.polygon([(x * W, y * H) for x, y in polygon], fill=255)
-    for x0, y0, x1, y1 in exclude:
-        d.rectangle((x0 * W, y0 * H, x1 * W, y1 * H), fill=0)
-    return np.asarray(m) > 0
-
-
-class Follower:
-    """Recorte que acompaña el juego como un camarógrafo tranquilo.
-
-    - Sigue dónde están los jugadores (quietos o no) y dónde se mueve el juego.
-    - Zoom en dos posiciones (cerrado / abierto) con espera: no "respira".
-    - Paneo lento con arranque y frenado suaves."""
-
-    def __init__(self, mask, fps=5, min_width=2 / 3, pan_speed=.14, pan_accel=.20, zoom_speed=.18,
-                 threshold=18, open_after=3.5, close_after=3.0, hold=8.0, presence_weight=.6):
-        self.mask = mask
-        self.fps = fps
-        self.min_width = min_width          # 1,5x de zoom como máximo
-        self.pan_speed = pan_speed          # fracción del ancho por segundo
-        self.pan_accel = pan_accel
-        self.zoom_speed = zoom_speed
-        self.threshold = threshold
-        self.open_after, self.close_after, self.hold = open_after, close_after, hold
-        self.presence_weight = presence_weight
-        self.prev = None
-        self.bg = None
-        self.center, self.velocity = .5, 0.
-        self.width = 1.
-        self.opened = True
-        self.since_change = 99.
-        self.wide_for = self.tight_for = 0.
-        self.target_center = .5
-        self.history = []
-
-    @staticmethod
-    def clean(m):
-        # Quita puntos sueltos (ruido de compresión): exige vecinos marcados.
-        return m[1:-1, 1:-1] & (m[:-2, 1:-1] | m[2:, 1:-1]) & (m[1:-1, :-2] | m[1:-1, 2:])
-
-    def columns(self, frame):
-        f = frame.astype(np.float32)
-        if self.prev is None:
-            self.prev, self.bg = frame, f.copy()
-            return None
-        moving = (np.abs(frame.astype(np.int16) - self.prev.astype(np.int16)) > self.threshold) & self.mask
-        self.prev = frame
-        # Piso vacío aprendido: se actualiza rápido donde no hay nadie y muy lento donde hay
-        # alguien, así un jugador quieto en un tiro libre sigue contando como jugador.
-        present = (np.abs(f - self.bg) > 28) & self.mask
-        self.bg += np.where(present, .002, .03) * (f - self.bg)
-        moving, present = self.clean(moving), self.clean(present)
-        return present.sum(axis=0) * self.presence_weight + moving.sum(axis=0)
-
-    def update(self, frame, wide=False):
-        """frame: imagen gris 320x180. wide=True abre al plano completo (reloj parado)."""
-        dt = 1 / self.fps
-        cols = self.columns(frame)
-        if cols is not None:
-            self.history = (self.history + [cols])[-int(self.fps * 2):]
-        total = sum(self.history) if self.history else None
-        spread = 1.
-        if total is not None and total.sum() >= 40:
-            cdf = np.cumsum(total) / total.sum()
-            q = lambda p: (np.searchsorted(cdf, p) + 1) / (len(total) + 2)
-            spread = q(.90) - q(.10)
-            self.target_center = q(.5)
-        else:
-            self.target_center = .5
-        # Zoom: cambia solo si la situación se sostiene y después espera antes de volver a cambiar.
-        self.since_change += dt
-        self.wide_for = self.wide_for + dt if (wide or spread > .68) else 0.
-        self.tight_for = self.tight_for + dt if (not wide and spread < .50) else 0.
-        if wide and not self.opened:
-            self.opened, self.since_change = True, 0.        # reloj parado: abre enseguida
-        elif self.since_change >= self.hold:
-            if not self.opened and self.wide_for >= self.open_after:
-                self.opened, self.since_change = True, 0.
-            elif self.opened and self.tight_for >= self.close_after:
-                self.opened, self.since_change = False, 0.
-        goal_w = 1. if self.opened else self.min_width
-        self.width += float(np.clip(goal_w - self.width, -self.zoom_speed * dt, self.zoom_speed * dt))
-        # Paneo con zona muerta, velocidad máxima y aceleración limitada.
-        half = self.width / 2
-        goal = min(max(self.target_center, half), 1 - half)
-        error = goal - self.center
-        desired = 0. if abs(error) < .05 else float(np.clip(error * .8, -self.pan_speed, self.pan_speed))
-        if abs(error) <= self.velocity ** 2 / (2 * self.pan_accel) and np.sign(error) == np.sign(self.velocity):
-            desired = 0.
-        self.velocity += float(np.clip(desired - self.velocity, -self.pan_accel * dt, self.pan_accel * dt))
-        self.center += self.velocity * dt
-        if self.center < half:
-            self.center, self.velocity = half, max(self.velocity, 0.)
-        if self.center > 1 - half:
-            self.center, self.velocity = 1 - half, min(self.velocity, 0.)
-        return self.center, self.width
-
-
-def crop_transform(center, width, source_w, source_h, canvas_w, canvas_h, vertical=.66):
-    """Transformación de OBS que muestra el recorte (centro y ancho en fracciones) llenando la pantalla."""
-    cw, ch = width * source_w, width * source_h
-    left = min(max(center * source_w - cw / 2, 0), source_w - cw)
-    top = min(max(vertical * source_h - ch / 2, 0), source_h - ch)
-    return {'positionX': 0., 'positionY': 0., 'rotation': 0., 'alignment': 5,
-            'boundsType': 'OBS_BOUNDS_SCALE_INNER', 'boundsAlignment': 0,
-            'boundsWidth': float(canvas_w), 'boundsHeight': float(canvas_h),
-            'cropLeft': int(round(left)), 'cropRight': int(round(source_w - left - cw)),
-            'cropTop': int(round(top)), 'cropBottom': int(round(source_h - top - ch))}
 
 
 def restorable(transform):
@@ -171,14 +65,37 @@ class FollowOBS(OBS):
                 return response.get('responseData', {})
 
 
+# Ajustes que se cambian en vivo desde el panel: (mínimo, máximo, valor de fábrica).
+TUNING = {
+    'speed': (.06, .30, .14),    # velocidad máxima del paneo (fracción del ancho por segundo)
+    'zoom': (1.1, 2.0, 1.5),     # cuánto cierra el plano
+    'open': (.55, .85, .68),     # qué tan repartido tiene que estar el juego para abrir (más alto = abre menos)
+    'height': (.40, .80, .66),   # altura del recorte dentro de la imagen
+}
+
+
+def clean_tuning(values, base=None):
+    out = dict(base or {k: v[2] for k, v in TUNING.items()})
+    for key, value in (values or {}).items():
+        if key not in TUNING:
+            raise ValueError('Ajuste desconocido')
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError('Valor invalido')
+        low, high, _ = TUNING[key]
+        out[key] = round(min(max(float(value), low), high), 3)
+    return out
+
+
 class GameFollower:
     """Hilo de Seguir juego. `feed` da el estado del reloj (corriendo / parado / tablero apagado)."""
 
-    def __init__(self, feed, host='127.0.0.1', port=4455, source='camara 01', court=None, vertical=.66,
-                 state_path=STATE_PATH, obs_factory=None):
+    def __init__(self, feed, host='127.0.0.1', port=4455, source='camara 01', court=None, vertical=None,
+                 state_path=STATE_PATH, obs_factory=None, logic_path=None):
         self.feed, self.host, self.port, self.source = feed, host, port, source
-        self.vertical = vertical
-        self.mask = court_mask(court or DEFAULT_COURT)
+        self.court = court or DEFAULT_COURT
+        self.mask = logic.court_mask(self.court)
+        self.logic_path = Path(logic_path or LOGIC_PATH)
+        self.logic_mtime = self.mtime()
         self.state_path = Path(state_path)
         self.obs_factory = obs_factory or (lambda: FollowOBS(self.host, self.port, os.environ.get('OBS_PASSWORD', '')))
         self.lock = threading.Lock()
@@ -186,7 +103,12 @@ class GameFollower:
         # Siempre arranca en cámara fija. Si el lector se cerró siguiendo, la cámara se restaura sola.
         self.mode = 'fixed'
         self.original = saved.get('original')     # transformación de la cámara antes de tocarla
-        self.follower = Follower(self.mask)
+        base = clean_tuning({'height': vertical}) if vertical is not None else None
+        try:
+            self.tuning = clean_tuning(saved.get('tuning'), base)
+        except ValueError:
+            self.tuning = clean_tuning({}, base)
+        self.follower = self.new_follower()
         self.connected = False
         self.message = 'Cámara fija'
         self.center, self.width = .5, 1.
@@ -201,7 +123,7 @@ class GameFollower:
             return {}
 
     def save(self):
-        data = {'mode': self.mode, 'original': self.original}
+        data = {'mode': self.mode, 'original': self.original, 'tuning': self.tuning}
         tmp = self.state_path.with_suffix('.tmp')
         tmp.write_text(json.dumps(data), encoding='utf-8')
         tmp.replace(self.state_path)
@@ -214,10 +136,57 @@ class GameFollower:
             self.save()
         return self.snapshot()
 
+    @property
+    def vertical(self):
+        return self.tuning['height']
+
+    def new_follower(self):
+        t = self.tuning
+        return logic.Follower(self.mask, min_width=1 / t['zoom'], pan_speed=t['speed'], open_spread=t['open'])
+
+    def set_tuning(self, values):
+        """Cambia los ajustes en vivo, sin perder lo que el seguimiento ya aprendió del piso."""
+        with self.lock:
+            self.tuning = clean_tuning(values, self.tuning)
+            f, t = self.follower, self.tuning
+            f.min_width, f.pan_speed, f.open_spread = 1 / t['zoom'], t['speed'], t['open']
+            self.save()
+        return self.snapshot()
+
+    def mtime(self):
+        try:
+            return self.logic_path.stat().st_mtime
+        except OSError:
+            return None
+
+    def reload_logic_if_changed(self):
+        """follow_logic.py reemplazado con el lector abierto: se toma solo. Con error, sigue el anterior."""
+        global logic
+        current = self.mtime()
+        if current is None or current == self.logic_mtime:
+            return
+        self.logic_mtime = current
+        try:
+            spec = importlib.util.spec_from_file_location('follow_logic', self.logic_path)
+            fresh = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(fresh)
+            mask = fresh.court_mask(self.court)
+            follower = fresh.Follower(mask, min_width=1 / self.tuning['zoom'], pan_speed=self.tuning['speed'],
+                                      open_spread=self.tuning['open'])
+        except Exception as exc:
+            logging.warning('follow_logic.py con error, se sigue usando la version anterior: %s', exc)
+            return
+        logic = fresh
+        sys.modules['follow_logic'] = fresh
+        self.mask, self.follower = mask, follower
+        logging.info('Seguir juego actualizado: %s', getattr(fresh, 'LOGIC_VERSION', '?'))
+
     def snapshot(self):
         with self.lock:
             return {'mode': self.mode, 'connected': self.connected, 'status': self.message,
-                    'center': round(self.center, 3), 'width': round(self.width, 3), 'vertical': self.vertical}
+                    'center': round(self.center, 3), 'width': round(self.width, 3), 'vertical': self.vertical,
+                    'tuning': dict(self.tuning), 'limits': {k: [v[0], v[1], v[2]] for k, v in TUNING.items()},
+                    'version': getattr(logic, 'LOGIC_VERSION', '?')}
 
     def clock_stopped(self):
         """Plano completo con el reloj parado, el tablero apagado o sin lectura del reloj."""
@@ -263,7 +232,7 @@ class GameFollower:
             self.save()
 
     def apply(self, obs, scene, item, info, canvas):
-        transform = crop_transform(self.center, self.width, info['sourceWidth'], info['sourceHeight'],
+        transform = logic.crop_transform(self.center, self.width, info['sourceWidth'], info['sourceHeight'],
                                    canvas[0], canvas[1], self.vertical)
         obs.request('SetSceneItemTransform', {'sceneName': scene, 'sceneItemId': item, 'sceneItemTransform': transform})
 
@@ -292,13 +261,16 @@ class GameFollower:
     def cycle(self, obs):
         """Un segundo de trabajo: 5 análisis y 20 movimientos suaves del recorte."""
         mode = self.mode
+        if mode != 'fixed':
+            self.reload_logic_if_changed()
         if mode == 'fixed':
             if self.original:
                 self.restore(obs)
             with self.lock:
                 self.message = 'Cámara fija'
                 self.center, self.width = .5, 1.
-            self.follower = Follower(self.mask)
+            self.follower = self.new_follower()
+            self.reload_logic_if_changed()
             self.stopped.wait(.5)
             return
         scene, item = self.locate(obs)

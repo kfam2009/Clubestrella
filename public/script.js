@@ -317,7 +317,29 @@ function updateFollow(follow){
  });
  followStatus.textContent=follow.connected?follow.status:'Seguir juego sin conexión con OBS';
  followFrame(follow);
+ showTuning(follow);
 }
+// Ajustes en vivo: se ven al instante en el recuadro de Probar y quedan guardados en esta PC.
+const tuningText={speed:v=>Math.round(v*100)+'%',zoom:v=>Number(v).toFixed(2)+'x',open:v=>v<.62?'abre más':v>.75?'abre menos':'normal',height:v=>Math.round(v*100)+'%'};
+let tuningTimer=0,tuningTouched=0;
+function showTuning(follow){
+ if(!follow.tuning||!follow.limits)return;
+ document.querySelectorAll('[data-tune]').forEach(input=>{
+  const key=input.dataset.tune,[min,max]=follow.limits[key];input.min=min;input.max=max;
+  if(Date.now()-tuningTouched>1500)input.value=follow.tuning[key];
+  const out=document.querySelector(`output[data-for="${key}"]`);if(out)out.textContent=tuningText[key](input.value);
+ });
+}
+document.querySelectorAll('[data-tune]').forEach(input=>input.addEventListener('input',()=>{
+ tuningTouched=Date.now();const key=input.dataset.tune;
+ const out=document.querySelector(`output[data-for="${key}"]`);if(out)out.textContent=tuningText[key](input.value);
+ clearTimeout(tuningTimer);
+ tuningTimer=setTimeout(async()=>{
+  const tuning=Object.fromEntries([...document.querySelectorAll('[data-tune]')].map(i=>[i.dataset.tune,Number(i.value)]));
+  try{const r=await fetch('http://127.0.0.1:8771/api/follow',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tuning}),signal:AbortSignal.timeout(5000)});if(!r.ok)throw Error();}
+  catch{followStatus.textContent='No se pudo guardar el ajuste';}
+ },250);
+}));
 followActions?.addEventListener('click',async event=>{
  const button=event.target.closest('[data-follow-mode]');if(!button||followBusy||button.dataset.followMode===followMode)return;
  followBusy=true;followActions.querySelectorAll('button').forEach(b=>b.disabled=true);
