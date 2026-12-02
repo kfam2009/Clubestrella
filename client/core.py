@@ -196,6 +196,13 @@ class ClockTracker:
                 self.start(value,now);return None
             if bases and last3.count(value)>=2:
                 self.start(value,[t for t,v in after if v==value][0])
+                return None
+            # Slow readers (about one reading per second on an old PC) never see the same second twice:
+            # two readings in a row that go down as much as the time between them also mean it is running.
+            if len(after)>=2:
+                (t1,v1),(t2,v2)=after[-2:]
+                if t2-t1<=3 and 0<v1-v2<=3 and abs((v1-v2)-(t2-t1))<=.6:
+                    self.start(v2,t2)
             return None
         guess=self.remaining(now)
         # Stopped: the board kept showing the same second longer than a running clock can
