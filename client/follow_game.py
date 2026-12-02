@@ -68,11 +68,16 @@ class FollowOBS(OBS):
 
 # Ajustes que se cambian en vivo desde el panel: (mínimo, máximo, valor de fábrica).
 TUNING = {
-    'speed': (.06, .30, .14),    # velocidad máxima del paneo (fracción del ancho por segundo)
+    'speed': (.06, .45, .24),    # velocidad máxima del paneo (fracción del ancho por segundo)
     'zoom': (1.1, 2.0, 1.5),     # cuánto cierra el plano
     'open': (.55, .85, .68),     # qué tan repartido tiene que estar el juego para abrir (más alto = abre menos)
     'height': (.40, .80, .66),   # altura del recorte dentro de la imagen
 }
+
+
+def accel(speed):
+    """Llega a la velocidad máxima en menos de medio segundo: arranque rápido pero sin golpe."""
+    return max(.25, speed * 2.5)
 
 
 def clean_tuning(values, base=None):
@@ -147,7 +152,8 @@ class GameFollower:
 
     def new_follower(self):
         t = self.tuning
-        return logic.Follower(self.mask, min_width=1 / t['zoom'], pan_speed=t['speed'], open_spread=t['open'])
+        return logic.Follower(self.mask, min_width=1 / t['zoom'], pan_speed=t['speed'], pan_accel=accel(t['speed']),
+                              open_spread=t['open'])
 
     def set_tuning(self, values):
         """Cambia los ajustes en vivo, sin perder lo que el seguimiento ya aprendió del piso."""
@@ -155,6 +161,7 @@ class GameFollower:
             self.tuning = clean_tuning(values, self.tuning)
             f, t = self.follower, self.tuning
             f.min_width, f.pan_speed, f.open_spread = 1 / t['zoom'], t['speed'], t['open']
+            f.pan_accel = accel(t['speed'])
             self.save()
         return self.snapshot()
 
@@ -177,7 +184,7 @@ class GameFollower:
             spec.loader.exec_module(fresh)
             mask = fresh.court_mask(self.court)
             follower = fresh.Follower(mask, min_width=1 / self.tuning['zoom'], pan_speed=self.tuning['speed'],
-                                      open_spread=self.tuning['open'])
+                                      pan_accel=accel(self.tuning['speed']), open_spread=self.tuning['open'])
         except Exception as exc:
             logging.warning('follow_logic.py con error, se sigue usando la version anterior: %s', exc)
             return
@@ -307,7 +314,7 @@ class GameFollower:
                 self.message = ('Probando · ' if mode == 'test' else '') + self.describe(wide)
             self.stopped.wait(max(0., started + .2 - time.monotonic()))
 
-    def glide(self, dt, tau=.35):
+    def glide(self, dt, tau=.12):
         """Acerca el recorte mostrado al objetivo con un movimiento continuo (sin escalones)."""
         k = 1 - math.exp(-dt / tau)
         with self.lock:

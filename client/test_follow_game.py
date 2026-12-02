@@ -228,14 +228,17 @@ class GameFollowerTests(unittest.TestCase):
         g = self.make()
         g.set_mode('follow')
         g.cycle(self.obs)
-        g.target = (.35, 2 / 3)                                  # objetivo lejos: se acerca en pasos chicos
+        g.center, g.width = .5, 2 / 3
         lefts = []
-        for _ in range(50):
-            g.move_step(self.obs, .04)
-            lefts.append(self.obs.transform['cropLeft'])
+        # El análisis mueve el objetivo de a escalones cada 0,2 s; el movimiento los reparte en pasos chicos.
+        for k in range(10):
+            g.target = (.5 - .015 * (k + 1), 2 / 3)
+            for _ in range(5):
+                g.move_step(self.obs, .04)
+                lefts.append(self.obs.transform['cropLeft'])
         steps = [abs(b - a) for a, b in zip(lefts, lefts[1:])]
-        self.assertLess(max(steps), 60)                          # nunca un salto grande (de 1920 px)
-        self.assertGreaterEqual(sum(1 for d in steps if d), 15)  # se mueve en muchos pasos chicos
+        self.assertLess(max(steps), 30)                          # nunca un salto grande (de 1920 px)
+        self.assertGreaterEqual(sum(1 for d in steps if d), 35)  # se mueve casi en cada paso
 
     def test_invalid_mode_is_rejected(self):
         with self.assertRaises(ValueError):
