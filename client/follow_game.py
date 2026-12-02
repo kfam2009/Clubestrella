@@ -233,7 +233,8 @@ class GameFollower:
         reply = obs.request('GetSourceScreenshot', {'sourceName': self.source, 'imageFormat': 'jpg',
                                                     'imageWidth': W, 'imageHeight': H, 'imageCompressionQuality': 60})
         raw = base64.b64decode(reply['imageData'].split(',', 1)[1])
-        return np.asarray(Image.open(io.BytesIO(raw)).convert('L').resize((W, H)))
+        # A color: el seguimiento le da menos peso a lo gris u oscuro (árbitros).
+        return np.asarray(Image.open(io.BytesIO(raw)).convert('RGB').resize((W, H)))
 
     def restore(self, obs):
         if not self.original:

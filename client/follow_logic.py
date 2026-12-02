@@ -6,7 +6,7 @@ Si el archivo nuevo tiene un error, se sigue usando el anterior.
 import numpy as np
 from PIL import Image, ImageDraw
 
-LOGIC_VERSION = '2026.12.02.3'
+LOGIC_VERSION = '2026.12.02.5'
 W, H = 320, 180
 
 
@@ -26,8 +26,8 @@ class Follower:
     - Zoom en dos posiciones (cerrado / abierto) con espera: no "respira".
     - Paneo lento con arranque y frenado suaves."""
 
-    def __init__(self, mask, fps=5, min_width=2 / 3, pan_speed=.14, pan_accel=.20, zoom_speed=.35,
-                 threshold=18, open_after=3.5, close_after=2.0, hold=6.0, presence_weight=.6, open_spread=.68, side_bias=1.0):
+    def __init__(self, mask, fps=5, min_width=2 / 3, pan_speed=.14, pan_accel=.20, zoom_speed=.25,
+                 threshold=18, open_after=3.5, close_after=3.0, hold=8.0, presence_weight=.6, open_spread=.68, side_bias=1.0):
         self.mask = mask
         self.fps = fps
         self.min_width = min_width          # 1,5x de zoom como máximo
@@ -50,13 +50,29 @@ class Follower:
         self.history = []
         self.opened_by_clock = False
         self.running_for = 0.
+        self.stopped_for = 0.
 
     @staticmethod
     def clean(m):
         # Quita puntos sueltos (ruido de compresión): exige vecinos marcados.
         return m[1:-1, 1:-1] & (m[:-2, 1:-1] | m[2:, 1:-1]) & (m[1:-1, :-2] | m[1:-1, 2:])
 
+    @staticmethod
+    def split(frame):
+        """Gris para detectar personas y un peso por color: camisetas de color pesan más que lo gris u oscuro
+        (árbitros de gris o negro, gente al costado). Acepta imagen a color (alto, ancho, 3) o en gris."""
+        if frame.ndim == 2:
+            return frame, None
+        rgb = frame.astype(np.float32)
+        top, low = rgb.max(axis=2), rgb.min(axis=2)
+        gray = (rgb[..., 0] * .299 + rgb[..., 1] * .587 + rgb[..., 2] * .114).astype(np.uint8)
+        saturation = (top - low) / (top + 1)
+        colorful = ((saturation > .35) & (top > 70)) | (top > 185)    # camisetas de color o blancas
+        dark = top <= 70                                                # camisetas negras o sombras: a medias
+        return gray, np.where(colorful, 1., np.where(dark, .5, .1))     # gris medio (árbitros): casi nada
+
     def columns(self, frame):
+        frame, color_weight = self.split(frame)
         f = frame.astype(np.float32)
         if self.prev is None:
             self.prev, self.bg = frame, f.copy()
@@ -68,14 +84,17 @@ class Follower:
         present = (np.abs(f - self.bg) > 28) & self.mask
         self.bg += np.where(present, .002, .03) * (f - self.bg)
         moving, present = self.clean(moving), self.clean(present)
-        return present.sum(axis=0) * self.presence_weight + moving.sum(axis=0)
+        weight = present * self.presence_weight + moving
+        if color_weight is not None:
+            weight = weight * color_weight[1:-1, 1:-1]
+        return weight.sum(axis=0)
 
     def update(self, frame, wide=False):
         """frame: imagen gris 320x180. wide=True abre al plano completo (reloj parado)."""
         dt = 1 / self.fps
         cols = self.columns(frame)
         if cols is not None:
-            self.history = (self.history + [cols])[-max(2, int(self.fps * 1.2)):]
+            self.history = (self.history + [cols])[-max(2, int(self.fps * 1.6)):]
         total = sum(self.history) if self.history else None
         spread = 1.
         if total is not None and total.sum() >= 40:
@@ -89,14 +108,17 @@ class Follower:
         # Durante el juego, abrir o cerrar por cómo está repartido exige que se sostenga y espera entre cambios.
         self.since_change += dt
         self.running_for = 0. if wide else self.running_for + dt
+        self.stopped_for = self.stopped_for + dt if wide else 0.
         self.wide_for = self.wide_for + dt if (not wide and spread > self.open_spread) else 0.
         self.tight_for = self.tight_for + dt if (not wide and spread < self.open_spread - .18) else 0.
-        if wide:
+        if wide and self.stopped_for >= 2.0:          # un silbatazo corto no abre
             if not self.opened:
                 self.opened, self.since_change = True, 0.
             self.opened_by_clock = True
+        elif wide:
+            pass                                       # parada corta: se queda como está
         elif self.opened and self.opened_by_clock:
-            if self.running_for >= 1.0:
+            if self.running_for >= 1.5:
                 self.opened, self.opened_by_clock, self.since_change = False, False, 0.
         elif self.since_change >= self.hold:
             if not self.opened and self.wide_for >= self.open_after:

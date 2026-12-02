@@ -48,6 +48,29 @@ class FollowerTests(unittest.TestCase):
         center, _ = self.run_frames(f, frames)
         self.assertGreater(center, .55)
 
+    def test_grey_referee_weighs_less_than_colored_players(self):
+        def scene(players_x, referee_x):
+            f = np.full((H, W, 3), (150, 110, 60), np.uint8)              # piso de madera
+            for x in players_x:
+                f[108:132, int(x) - 3:int(x) + 3] = (220, 40, 40)         # camisetas rojas
+            f[108:132, int(referee_x) - 3:int(referee_x) + 3] = (125, 125, 125)   # árbitro gris
+            return f
+        f = Follower(court_mask(FULL))
+        self.run_frames(f, [np.full((H, W, 3), (150, 110, 60), np.uint8)] * 5)
+        frames = [scene([60 + i % 3, 75, 90 - i % 2], 240 + 2 * (i % 10)) for i in range(150)]
+        center, _ = self.run_frames(f, frames)
+        self.assertLess(center, .45)                                     # se queda con los jugadores
+        # Un equipo de blanco sí cuenta como jugadores.
+        g = Follower(court_mask(FULL))
+        self.run_frames(g, [np.full((H, W, 3), (150, 110, 60), np.uint8)] * 5)
+        def white(xs):
+            fr = np.full((H, W, 3), (150, 110, 60), np.uint8)
+            for x in xs:
+                fr[108:132, int(x) - 3:int(x) + 3] = (235, 235, 235)
+            return fr
+        center, _ = self.run_frames(g, [white([250 + i % 3, 265, 280 - i % 2]) for i in range(150)])
+        self.assertGreater(center, .55)
+
     def test_clock_stopped_opens_the_shot(self):
         f = Follower(court_mask(FULL))
         self.run_frames(f, [players([])] * 5)
