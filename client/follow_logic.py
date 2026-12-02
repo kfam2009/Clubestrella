@@ -6,7 +6,7 @@ Si el archivo nuevo tiene un error, se sigue usando el anterior.
 import numpy as np
 from PIL import Image, ImageDraw
 
-LOGIC_VERSION = '2026.12.02.5'
+LOGIC_VERSION = '2026.12.02.7'
 W, H = 320, 180
 
 
@@ -120,25 +120,28 @@ class Follower:
         elif self.opened and self.opened_by_clock:
             if self.running_for >= 1.5:
                 self.opened, self.opened_by_clock, self.since_change = False, False, 0.
-        elif self.since_change >= self.hold:
-            if not self.opened and self.wide_for >= self.open_after:
-                self.opened, self.since_change = True, 0.
-            elif self.opened and self.tight_for >= self.close_after:
-                self.opened, self.since_change = False, 0.
+        elif self.opened and not self.opened_by_clock and self.tight_for >= self.close_after:
+            self.opened, self.since_change = False, 0.     # arrancó abierto: cierra cuando el juego se arma
+        # Con el reloj corriendo el zoom no cambia: se acompaña la jugada solo con paneo (como un camarógrafo).
         goal_w = 1. if self.opened else self.min_width
-        self.width += float(np.clip(goal_w - self.width, -self.zoom_speed * dt, self.zoom_speed * dt))
+        # Abrir es lento (unos 4 segundos, como un camarógrafo que se va abriendo); cerrar, algo más ágil.
+        out_speed = self.zoom_speed * .4
+        self.width += float(np.clip(goal_w - self.width, -self.zoom_speed * dt, out_speed * dt))
         # Paneo con zona muerta, velocidad máxima y aceleración limitada.
         half = self.width / 2
         goal = min(max(self.target_center, half), 1 - half)
         error = goal - self.center
+        # Jugada que se escapa (contraataque): el paneo acelera para alcanzarla, sin abrir el plano.
+        far = min(max((abs(error) - .12) / .15, 0.), 1.)
+        speed = self.pan_speed * (1 + .8 * far)
         # Contra un borde va hasta el final (que la canasta quede bien adentro); en el medio, zona muerta.
         at_edge = goal <= half + 1e-6 or goal >= 1 - half - 1e-6
         dead = .005 if at_edge else .05
         desired = 0. if abs(error) < dead else float(np.clip(error * .8 if not at_edge else np.sign(error) * max(abs(error) * .8, .03),
-                                                                  -self.pan_speed, self.pan_speed))
+                                                                  -speed, speed))
         if abs(error) <= self.velocity ** 2 / (2 * self.pan_accel) and np.sign(error) == np.sign(self.velocity):
             desired = 0.
-        self.velocity += float(np.clip(desired - self.velocity, -self.pan_accel * dt, self.pan_accel * dt))
+        self.velocity += float(np.clip(desired - self.velocity, -self.pan_accel * (1 + far) * dt, self.pan_accel * (1 + far) * dt))
         self.center += self.velocity * dt
         if self.center < half:
             self.center, self.velocity = half, max(self.velocity, 0.)
