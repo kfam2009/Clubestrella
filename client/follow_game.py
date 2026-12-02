@@ -125,6 +125,7 @@ class GameFollower:
         self.place = None
         self.move_lock = threading.Lock()
         self.applied_key = None
+        self.tick = 1 / 30           # se ajusta a los cuadros por segundo de OBS al conectarse
 
     # --- estado guardado: si el lector se cierra siguiendo, al volver restaura la cámara ---
     def load(self):
@@ -298,6 +299,11 @@ class GameFollower:
         info = obs.request('GetSceneItemTransform', {'sceneName': scene, 'sceneItemId': item})['sceneItemTransform']
         video = obs.request('GetVideoSettings')
         canvas = (video['baseWidth'], video['baseHeight'])
+        try:
+            fps = video['fpsNumerator'] / video['fpsDenominator']
+            self.tick = 1 / min(max(fps, 20.), 60.)
+        except (KeyError, ZeroDivisionError, TypeError):
+            pass
         with self.move_lock:
             if mode == 'follow' and not self.original:
                 with self.lock:
@@ -350,7 +356,7 @@ class GameFollower:
             return True
 
     def run_mover(self):
-        """Mueve el recorte en OBS 25 veces por segundo, parejo, con su propia conexión."""
+        """Mueve el recorte en OBS al mismo ritmo que dibuja OBS (un paso por cuadro), parejo, con su propia conexión."""
         obs, last = None, time.monotonic()
         while not self.stopped.is_set():
             now = time.monotonic()
@@ -368,7 +374,7 @@ class GameFollower:
                         pass
                 obs, self.applied_key = None, None
                 self.stopped.wait(1)
-            self.stopped.wait(max(0., last + .04 - time.monotonic()))
+            self.stopped.wait(max(0., last + self.tick - time.monotonic()))
 
     def close(self):
         self.stopped.set()
