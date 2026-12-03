@@ -6,7 +6,7 @@ Si el archivo nuevo tiene un error, se sigue usando el anterior.
 import numpy as np
 from PIL import Image, ImageDraw
 
-LOGIC_VERSION = '2026.12.02.8'
+LOGIC_VERSION = '2026.12.03.1'
 W, H = 320, 180
 
 
@@ -93,8 +93,9 @@ class Follower:
             weight = weight * color_weight[1:-1, 1:-1]
         return weight.sum(axis=0)
 
-    def update(self, frame, wide=False):
-        """frame: imagen gris 320x180. wide=True abre al plano completo (reloj parado)."""
+    def update(self, frame, wide=False, force_open=False):
+        """frame: imagen 320x180. wide=True: reloj parado. force_open=True: siempre plano abierto
+        (tablero apagado o reloj en el tiempo inicial)."""
         dt = 1 / self.fps
         cols = self.columns(frame)
         if cols is not None:
@@ -123,7 +124,11 @@ class Follower:
         # Reloj parado: si la cancha queda casi vacía (tiempo muerto, fin del cuarto) abre.
         # Si los jugadores siguen en la cancha (tiro libre) se queda cerrado mirando la llave.
         # Sin haber visto juego todavía (no sabe cuánta gente es "normal"), abre como antes.
-        if wide and ((self.typical is not None and self.empty_for >= 3.0) or (self.typical is None and self.stopped_for >= 2.0)):
+        if force_open:
+            if not self.opened:
+                self.opened, self.since_change = True, 0.
+            self.opened_by_clock = True
+        elif wide and ((self.typical is not None and self.empty_for >= 3.0) or (self.typical is None and self.stopped_for >= 2.0)):
             if not self.opened:
                 self.opened, self.since_change = True, 0.
             self.opened_by_clock = True

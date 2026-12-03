@@ -97,8 +97,9 @@ class GameFollower:
     """Hilo de Seguir juego. `feed` da el estado del reloj (corriendo / parado / tablero apagado)."""
 
     def __init__(self, feed, host='127.0.0.1', port=4455, source='camara 01', court=None, vertical=None,
-                 state_path=STATE_PATH, obs_factory=None, logic_path=None):
+                 state_path=STATE_PATH, obs_factory=None, logic_path=None, full_clock='10:00'):
         self.feed, self.host, self.port, self.source = feed, host, port, source
+        self.full_clock = full_clock
         self.court = court or DEFAULT_COURT
         self.mask = logic.court_mask(self.court)
         self.logic_path = Path(logic_path or LOGIC_PATH)
@@ -205,7 +206,7 @@ class GameFollower:
                     'version': getattr(logic, 'LOGIC_VERSION', '?')}
 
     def clock_stopped(self):
-        """Plano completo con el reloj parado, el tablero apagado o sin lectura del reloj."""
+        """Reloj parado, tablero apagado o sin lectura del reloj."""
         feed = self.feed
         with feed.lock:
             if getattr(feed, 'board_off', False):
@@ -213,7 +214,21 @@ class GameFollower:
             clock = getattr(feed, 'clock', None)
             return not (clock and clock.running)
 
+    def must_open(self):
+        """Siempre plano abierto: tablero apagado o reloj parado en el tiempo inicial (10:00): previa,
+        partido terminado o tablero reiniciado."""
+        feed = self.feed
+        with feed.lock:
+            if getattr(feed, 'board_off', False):
+                return True
+            clock = getattr(feed, 'clock', None)
+            if clock and clock.running:
+                return False
+            return str(getattr(feed, 'values', {}).get('clock', '')) == self.full_clock
+
     def describe(self, wide):
+        if self.must_open() and self.width > .95:
+            return 'Tablero apagado o en 10:00 · plano completo'
         if wide and self.width > .95:
             return 'Reloj parado · plano completo'
         if self.width > .95:
@@ -318,7 +333,8 @@ class GameFollower:
                 return
             started = time.monotonic()
             wide = self.clock_stopped()
-            target = self.follower.update(self.capture(obs), wide=wide)
+            force = self.must_open()
+            target = self.follower.update(self.capture(obs), wide=wide, force_open=force)
             with self.lock:
                 self.target = target
                 self.message = ('Probando · ' if mode == 'test' else '') + self.describe(wide)

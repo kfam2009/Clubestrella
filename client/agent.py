@@ -175,7 +175,7 @@ def main():
     uplink=Uplink(feed,config)
     game=ContinuousVideo(feed.args,OBS,ROOT) if config.get('monitor_mode','program')=='camera' else ProgramPreview(feed.args,OBS)
     port=int(config.get('local_port',8771))
-    follower=GameFollower(feed,port=config['obs_port'],source=config.get('game_source','camara 01'),court=config.get('follow_court'),vertical=float(config.get('follow_vertical',.66)))
+    follower=GameFollower(feed,port=config['obs_port'],source=config.get('game_source','camara 01'),court=config.get('follow_court'),vertical=float(config.get('follow_vertical',.66)),full_clock=str(config.get('follow_full_clock','10:00')))
     server=local_server(feed,uplink,game,port,follower)
     control_server=None
     try:

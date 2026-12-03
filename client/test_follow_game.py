@@ -150,8 +150,9 @@ class FakeOBS:
         pass
 
 
-def feed(running=True):
-    return SimpleNamespace(lock=threading.Lock(), board_off=False, clock=SimpleNamespace(running=running))
+def feed(running=True, clock='08:00', board_off=False):
+    return SimpleNamespace(lock=threading.Lock(), board_off=board_off, clock=SimpleNamespace(running=running),
+                           values={'clock': clock})
 
 
 class GameFollowerTests(unittest.TestCase):
@@ -272,6 +273,18 @@ class GameFollowerTests(unittest.TestCase):
         steps = [abs(b - a) for a, b in zip(lefts, lefts[1:])]
         self.assertLess(max(steps), 30)                          # nunca un salto grande (de 1920 px)
         self.assertGreaterEqual(sum(1 for d in steps if d), 35)  # se mueve casi en cada paso
+
+    def test_board_off_or_full_clock_always_opens(self):
+        for kwargs in ({'running': False, 'clock': '10:00'}, {'running': False, 'board_off': True}):
+            g = GameFollower(feed(**kwargs), court=FULL, state_path=self.path, obs_factory=lambda: self.obs)
+            g.set_mode('test')
+            g.follower.typical = 1e9       # aunque haya gente en la cancha
+            for _ in range(8):
+                g.cycle(self.obs)
+                for _ in range(25):
+                    g.move_step(self.obs, .04)
+            self.assertGreater(g.snapshot()['width'], .95, kwargs)
+            self.assertIn('plano completo', g.snapshot()['status'])
 
     def test_invalid_mode_is_rejected(self):
         with self.assertRaises(ValueError):
