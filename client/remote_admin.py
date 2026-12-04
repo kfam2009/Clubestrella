@@ -25,7 +25,7 @@ STREAM_WRITE = {'StartStream', 'StopStream', 'SetStreamServiceSettings'}
 SERVER_RE = re.compile(r'^(rtmps?|srt)://[^\s"\'<>]+$', re.I)
 KEY_RE = re.compile(r'^[^\s"\'<>]{4,300}$')
 FOLLOW_TEXT = {'fixed': 'Cámara fija', 'follow': 'Seguir juego', 'test': 'Prueba sin aire'}
-VERSION = '2026.12.04.1'
+VERSION = '2026.12.04.2'
 
 
 class StreamOBS(OBS):
@@ -59,12 +59,13 @@ def settings_hash(settings):
 
 
 class RemoteAdmin:
-    def __init__(self, config, graphic=None, follower=None, feed=None, graphic_url='', obs_factory=None, opener=None):
+    def __init__(self, config, graphic=None, follower=None, feed=None, graphic_url='', obs_factory=None, opener=None, logos=None):
         self.base = config['cloud_url'].rstrip('/')
         self.token = config['ingest_token']
         self.port = config.get('obs_port', 4455)
         self.password = config.get('obs_password', '')
         self.graphic, self.follower, self.feed, self.graphic_url = graphic, follower, feed, graphic_url
+        self.logos = logos
         self.obs_factory = obs_factory or (lambda: StreamOBS('127.0.0.1', self.port, self.password))
         self.opener = opener or urllib.request.build_opener(NoRedirect())
         self.after = 0
@@ -123,8 +124,20 @@ class RemoteAdmin:
     def execute(self, command):
         kind, data = command.get('type'), command.get('data') or {}
         if kind == 'settings':
+            saved = []
+            if self.logos:
+                data = self.logos.resolve_settings(data)
+                for side in ('home', 'away'):
+                    logo, name = data.get(side + 'Logo', ''), data.get(side + 'Name', '')
+                    if logo.startswith('data:image/') and name and command.get('upload', {}).get(side + 'Logo'):
+                        try:
+                            file = self.logos.keep_upload(name, logo)
+                            if file:
+                                saved.append(file)
+                        except Exception:
+                            pass
             save_graphic_settings(data)
-            return 'Nombres y escudos aplicados al marcador'
+            return 'Nombres y escudos aplicados al marcador' + (' · guardado en Escudos: ' + ', '.join(saved) if saved else '')
         if kind == 'graphic':
             if not self.graphic:
                 raise RuntimeError('Control del marcador no disponible')
@@ -232,6 +245,12 @@ class RemoteAdmin:
                 status['follow'] = {'mode': f['mode'], 'status': f['status'], 'connected': f['connected']}
             except Exception:
                 pass
+        if self.logos:
+            try:
+                self.logos.scan()
+                status['logosHash'] = self.logos.catalog()['hash']
+            except Exception:
+                pass
         settings = read_graphic_settings()
         status['settingsHash'] = settings_hash(settings)
         return status, settings
@@ -263,6 +282,8 @@ class RemoteAdmin:
                 reply = self.http('POST', '/api/agent/status', status)
                 if reply.get('settingsHash') != status['settingsHash']:
                     self.http('POST', '/api/agent/settings', {'hash': status['settingsHash'], 'settings': settings}, timeout=20)
+                if self.logos and 'logosHash' in status and reply.get('logosHash') != status['logosHash']:
+                    self.http('POST', '/api/agent/logos', self.logos.catalog(), timeout=30)
                 if reply.get('wantPreview') and time.monotonic() - last_preview >= 3:
                     last_preview = time.monotonic()
                     self.upload_previews()

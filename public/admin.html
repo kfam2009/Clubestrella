@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#111111"><meta name="robots" content="noindex">
-<title>Club Estrella · Administrador</title><link rel="icon" href="assets/panelgo-logo.png"><link rel="stylesheet" href="admin.css?v=1"></head>
+<title>Club Estrella · Administrador</title><link rel="icon" href="assets/panelgo-logo.png"><link rel="stylesheet" href="admin.css?v=2"></head>
 <body>
 <header class="top"><img src="assets/panelgo-logo.png" alt="Panel Go"><div><strong>Club Estrella</strong><span>Administrador</span></div><span id="pc" class="pill" data-state="off">PC del club</span></header>
 
@@ -41,11 +41,12 @@
     <h2>Partido</h2>
     <form id="matchForm" class="match">
       <fieldset><legend>Local</legend><label>Nombre<input name="homeName" maxlength="40" autocomplete="off"></label>
-        <div class="logo"><img data-logo="homeLogo" alt="" hidden><label class="file">Escudo<input type="file" accept="image/*" data-file="homeLogo"></label><button type="button" data-clear="homeLogo">Quitar</button></div></fieldset>
+        <div class="logo"><img data-logo="homeLogo" alt="" hidden><label class="file">Subir<input type="file" accept="image/*" data-file="homeLogo"></label><button type="button" class="pick" data-pick="homeLogo">Elegir</button><button type="button" data-clear="homeLogo">Quitar</button></div></fieldset>
       <fieldset><legend>Visitante</legend><label>Nombre<input name="awayName" maxlength="40" autocomplete="off"></label>
-        <div class="logo"><img data-logo="awayLogo" alt="" hidden><label class="file">Escudo<input type="file" accept="image/*" data-file="awayLogo"></label><button type="button" data-clear="awayLogo">Quitar</button></div></fieldset>
+        <div class="logo"><img data-logo="awayLogo" alt="" hidden><label class="file">Subir<input type="file" accept="image/*" data-file="awayLogo"></label><button type="button" class="pick" data-pick="awayLogo">Elegir</button><button type="button" data-clear="awayLogo">Quitar</button></div></fieldset>
       <fieldset><legend>Torneo</legend><label>Torneo<input name="tournament" maxlength="60" autocomplete="off"></label><label>Categoría / zona<input name="category" maxlength="60" autocomplete="off"></label>
-        <div class="logo"><img data-logo="eventLogo" alt="" hidden><label class="file">Logo de categoría<input type="file" accept="image/*" data-file="eventLogo"></label><button type="button" data-clear="eventLogo">Quitar</button></div></fieldset>
+        <div class="logo"><img data-logo="eventLogo" alt="" hidden><label class="file">Subir<input type="file" accept="image/*" data-file="eventLogo"></label><button type="button" class="pick" data-pick="eventLogo">Elegir</button><button type="button" data-clear="eventLogo">Quitar</button></div></fieldset>
+      <p class="hint" id="logoHint">Escudos de la PC del club: cargando…</p>
       <button class="big" type="submit" id="matchButton">Guardar en el marcador</button>
     </form>
   </section>
@@ -66,6 +67,8 @@
 </main>
 
 <div id="toast" role="status" hidden></div>
+<dialog id="gallery" class="gallery"><div class="ghead"><strong id="galleryTitle">Elegir escudo</strong><button type="button" id="galleryClose" aria-label="Cerrar">✕</button></div>
+<input id="gallerySearch" type="search" placeholder="Buscar equipo" autocomplete="off"><div id="galleryGrid" class="grid"></div><p id="galleryEmpty" class="hint" hidden></p></dialog>
 <dialog id="confirm"><form method="dialog"><p id="confirmText"></p><div class="actions"><button value="no">Cancelar</button><button value="yes" class="danger" id="confirmYes">Confirmar</button></div></form></dialog>
-<script src="admin.js?v=1"></script>
+<script src="admin.js?v=2"></script>
 </body></html>

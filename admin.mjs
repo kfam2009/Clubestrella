@@ -9,7 +9,7 @@ const COMMAND_TTL = 30_000;          // una orden vieja (p. ej. "iniciar transmi
 const RESULT_TTL = 120_000;
 const SETTING_KEYS = ['homeName', 'awayName', 'homeLogo', 'awayLogo', 'eventLogo', 'tournament', 'category'];
 const FOLLOW_MODES = ['fixed', 'follow', 'test'];
-export const LIMITS = { command: 2_500_000, status: 65_536, settings: 5_000_000, preview: 400_000 };
+export const LIMITS = { command: 2_500_000, status: 65_536, settings: 5_000_000, preview: 400_000, logos: 6_000_000 };
 
 function safeEqual(a, b) {
   const x = Buffer.from(String(a)), y = Buffer.from(String(b));
@@ -31,7 +31,10 @@ export function cleanSettings(input) {
     if (typeof value !== 'string') throw new Error('Dato invalido');
     if (key.endsWith('Logo')) {
       if (value.length > 1_500_000) throw new Error('Imagen demasiado grande');
-      if (value && !/^(assets\/|https?:\/\/|data:image\/(png|jpeg|webp|gif);base64,)/.test(value)) throw new Error('Imagen no permitida');
+      if (value.startsWith('club:')) {
+        const file = value.slice(5);
+        if (!file || file.length > 200 || file.startsWith('/') || file.split(/[\\/]/).includes('..') || /[\x00-\x1f<>"]/.test(file)) throw new Error('Escudo invalido');
+      } else if (value && !/^(assets\/|https?:\/\/|data:image\/(png|jpeg|webp|gif);base64,)/.test(value)) throw new Error('Imagen no permitida');
     } else if (value.length > 120) throw new Error('Texto demasiado largo');
     out[key] = value;
   }
@@ -42,7 +45,11 @@ export function cleanSettings(input) {
 export function cleanCommand(body) {
   if (!body || typeof body !== 'object') throw new Error('Orden invalida');
   const { type, data = {} } = body;
-  if (type === 'settings') return { type, data: cleanSettings(data) };
+  if (type === 'settings') {
+    const upload = {};
+    for (const k of ['homeLogo', 'awayLogo']) if (body.upload?.[k] === true) upload[k] = true;
+    return { type, data: cleanSettings(data), upload };
+  }
   if (type === 'graphic') {
     if (typeof data.enabled !== 'boolean') throw new Error('Falta mostrar u ocultar');
     return { type, data: { enabled: data.enabled } };
@@ -76,6 +83,7 @@ export class AdminChannel extends EventEmitter {
     this.agent = null; this.agentAt = 0;
     this.settings = null; this.settingsHash = '';
     this.previews = new Map();
+    this.logos = null; this.logosHash = '';
     this.adminSeenAt = 0; this.failures = new Map();
   }
   get enabled() { return this.password.length >= 8; }
@@ -128,7 +136,7 @@ export class AdminChannel extends EventEmitter {
   }
   // Entrega las órdenes y borra sus datos del servidor (la clave de transmisión no queda guardada en Render).
   take(after) {
-    const list = this.pending(after).map(({ id, type, data }) => ({ id, type, data }));
+    const list = this.pending(after).map(({ id, type, data, upload }) => ({ id, type, data, ...(upload ? { upload } : {}) }));
     const ids = new Set(list.map(c => c.id));
     this.commands = this.commands.filter(c => !ids.has(c.id));
     for (const c of list) { const r = this.results.get(c.id); if (r) { r.state = 'delivered'; r.at = this.now(); } }
@@ -158,11 +166,21 @@ export class AdminChannel extends EventEmitter {
     };
     this.agentAt = this.now();
     if (typeof body.settingsHash === 'string' && body.settingsHash !== this.settingsHash) this.settings = null;
-    return { settingsHash: this.settings ? this.settingsHash : '', wantPreview: this.wantPreview() };
+    if (typeof body.logosHash === 'string' && body.logosHash !== this.logosHash) this.logos = null;
+    return { settingsHash: this.settings ? this.settingsHash : '', logosHash: this.logos ? this.logosHash : '', wantPreview: this.wantPreview() };
   }
   acceptSettings(body) {
     const hash = typeof body?.hash === 'string' ? body.hash.slice(0, 80) : '';
     this.settings = cleanSettings(body?.settings || {}); this.settingsHash = hash;
+  }
+  acceptLogos(body) {
+    if (!body || !Array.isArray(body.logos) || body.logos.length > 400) throw new Error('Lista de escudos invalida');
+    const logos = body.logos.map(l => {
+      const file = typeof l?.file === 'string' ? l.file : '', name = typeof l?.name === 'string' ? l.name : '', thumb = typeof l?.thumb === 'string' ? l.thumb : '';
+      if (!file || file.length > 200 || file.split(/[\\/]/).includes('..') || name.length > 120 || thumb.length > 60_000 || !thumb.startsWith('data:image/png;base64,')) throw new Error('Escudo invalido');
+      return { file, name, thumb };
+    });
+    this.logos = logos; this.logosHash = typeof body.hash === 'string' ? body.hash.slice(0, 80) : '';
   }
   acceptPreview(kind, data) {
     if (!['program', 'board'].includes(kind)) throw new Error('Vista invalida');
@@ -176,6 +194,7 @@ export class AdminChannel extends EventEmitter {
     this.adminSeenAt = this.now(); this.prune();
     const results = Object.fromEntries([...this.results].map(([id, r]) => [id, { state: r.state, message: r.message || '', type: r.type }]));
     const previews = Object.fromEntries([...this.previews].map(([k, v]) => [k, v.at]));
-    return { online: this.agentOnline(), lastSeen: this.agentAt || null, agent: this.agent, settings: this.settings, results, previews, now: this.now() };
+    return { online: this.agentOnline(), lastSeen: this.agentAt || null, agent: this.agent, settings: this.settings, results, previews,
+      logosHash: this.logos ? this.logosHash : '', logosCount: this.logos ? this.logos.length : 0, now: this.now() };
   }
 }

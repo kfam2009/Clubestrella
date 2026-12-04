@@ -24,6 +24,10 @@ try:
     from remote_admin import RemoteAdmin
 except ImportError:  # instalación sin el panel del administrador
     RemoteAdmin = None
+try:
+    from logo_library import LogoLibrary
+except ImportError:
+    LogoLibrary = None
 
 ROOT = Path(__file__).resolve().parent
 
@@ -195,7 +199,8 @@ def main():
         threading.Thread(target=uplink.run,daemon=True).start()
         # Panel del administrador por internet: nombres, marcador, cámara y transmisión desde el celular.
         if RemoteAdmin and config.get('remote_admin',True) is not False:
-            remote=RemoteAdmin(config,graphic=graphic,follower=follower,feed=feed,graphic_url=graphic_url);remote.start()
+            logos=LogoLibrary(config.get('logos_dir')) if LogoLibrary else None
+            remote=RemoteAdmin(config,graphic=graphic,follower=follower,feed=feed,graphic_url=graphic_url,logos=logos);remote.start()
     else:uplink.message='Panel local · activo'
     threading.Thread(target=game.run,daemon=True).start()
     threading.Thread(target=follower.run,daemon=True).start()

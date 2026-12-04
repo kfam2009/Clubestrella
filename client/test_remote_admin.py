@@ -14,6 +14,8 @@ from pathlib import Path
 import obs_control
 import remote_admin
 from remote_admin import RemoteAdmin
+from logo_library import LogoLibrary
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 TOKEN = 't' * 40
@@ -102,7 +104,11 @@ class EndToEnd(unittest.TestCase):
         remote_admin.save_graphic_settings = lambda v: obs_control.save_graphic_settings(v, obs_control.SETTINGS_PATH)
         FakeOBS.state = {'live': False, 'bytes': 0, 'calls': [], 'config': {'server': 'rtmp://a.rtmp.youtube.com/live2', 'key': 'vieja-clave-1234'}}
         cls.graphic, cls.follower = FakeGraphic(), FakeFollower()
-        cls.agent = RemoteAdmin({'cloud_url': cls.base, 'ingest_token': TOKEN}, graphic=cls.graphic, follower=cls.follower, obs_factory=FakeOBS)
+        cls.logo_dir = Path(cls.tmp.name) / 'Escudos'; (cls.logo_dir / 'Liga').mkdir(parents=True)
+        Image.new('RGBA', (900, 900), (200, 0, 0, 255)).save(cls.logo_dir / 'Pacífico.png')
+        Image.new('RGB', (300, 200), (0, 0, 200)).save(cls.logo_dir / 'Liga' / 'Provincial.jpg')
+        cls.logos = LogoLibrary(cls.logo_dir)
+        cls.agent = RemoteAdmin({'cloud_url': cls.base, 'ingest_token': TOKEN}, graphic=cls.graphic, follower=cls.follower, obs_factory=FakeOBS, logos=cls.logos)
         cls.agent.start()
         # "Celular": login con cookie
         body = json.dumps({'password': PASSWORD}).encode()
@@ -136,6 +142,35 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(obs_control.read_graphic_settings(obs_control.SETTINGS_PATH)['awayName'], 'PACÍFICO')
         time.sleep(2.5)
         self.assertEqual(self.admin('/api/admin/state')['settings']['awayName'], 'PACÍFICO')
+
+    def test_1b_club_shields(self):
+        time.sleep(2.5)
+        st = self.admin('/api/admin/state')
+        self.assertEqual(st['logosCount'], 2)
+        lib = self.admin('/api/admin/logos')
+        self.assertEqual(sorted(l['file'] for l in lib['logos']), ['Liga/Provincial.jpg', 'Pacífico.png'])
+        r = self.run_command('settings', {'awayLogo': 'club:Pacífico.png', 'eventLogo': 'club:Liga/Provincial.jpg'})
+        self.assertEqual(r['state'], 'ok', r)
+        saved = obs_control.read_graphic_settings(obs_control.SETTINGS_PATH)
+        self.assertTrue(saved['awayLogo'].startswith('data:image/png;base64,'))
+        self.assertTrue(saved['eventLogo'].startswith('data:image/png;base64,'))
+        import urllib.error
+        with self.assertRaises(urllib.error.HTTPError):  # Render lo rechaza
+            self.run_command('settings', {'homeLogo': 'club:../settings.json'})
+        with self.assertRaises(ValueError):  # y el lector también
+            self.logos.resolve('../settings.json')
+        # escudo subido desde el celular: queda guardado en la carpeta
+        import base64, io
+        b = io.BytesIO(); Image.new('RGBA', (64, 64), (0, 200, 0, 255)).save(b, 'PNG')
+        data = 'data:image/png;base64,' + base64.b64encode(b.getvalue()).decode()
+        cid = self.admin('/api/admin/command', {'type': 'settings', 'data': {'homeName': 'Villa Mitre', 'homeLogo': data}, 'upload': {'homeLogo': True}})['id']
+        for _ in range(100):
+            res = self.admin('/api/admin/state')['results'].get(str(cid))
+            if res and res['state'] != 'pending' and res['state'] != 'delivered':
+                break
+            time.sleep(.1)
+        self.assertIn('Villa Mitre.png', res['message'])
+        self.assertTrue((self.logo_dir / 'Villa Mitre.png').exists())
 
     def test_2_show_scoreboard(self):
         r = self.run_command('graphic', {'enabled': True})

@@ -57,3 +57,13 @@ dialog{border:1px solid var(--line);border-radius:12px;background:var(--card);co
 dialog::backdrop{background:#000b}dialog p{font:800 18px/1.35 Arial,sans-serif;margin:0 0 16px}
 dialog .actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 @media(min-width:900px){main{max-width:980px;display:grid;grid-template-columns:1fr 1fr;gap:0 14px;align-items:start}.banner,#logout{grid-column:1/-1}}
+.logo .pick{background:#0d3a3b;border-color:var(--teal)}
+.logo .file{font-size:13px}
+.gallery{width:min(96vw,620px);max-height:88vh;padding:12px;display:none;flex-direction:column;gap:10px}
+.gallery[open]{display:flex}
+.ghead{display:flex;justify-content:space-between;align-items:center;font-size:18px}
+.ghead button{min-height:40px;width:44px;padding:0}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px;overflow:auto;min-height:120px}
+.grid button{display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px 4px;min-height:110px;background:#111;font:700 12px/1.2 Arial,sans-serif;text-transform:none;overflow-wrap:anywhere}
+.grid button img{width:60px;height:60px;object-fit:contain}
+.grid button[aria-current=true]{border-color:var(--teal);background:#0d3a3b}

@@ -135,6 +135,10 @@ async function adminRoutes(req, res, url, { token, admin, waiters }) {
       const body = await jsonBody(req, LIMITS.settings);
       try { admin.acceptSettings(body); return json(res, 200, { ok: true }); } catch (e) { return json(res, 400, { error: e.message }); }
     }
+    if (req.method === 'POST' && p === '/api/agent/logos') {
+      const body = await jsonBody(req, LIMITS.logos);
+      try { admin.acceptLogos(body); return json(res, 200, { ok: true }); } catch (e) { return json(res, 400, { error: e.message }); }
+    }
     if (req.method === 'POST' && p === '/api/agent/result') {
       const body = await jsonBody(req, 4096);
       return json(res, admin.result(body) ? 200 : 404, { ok: true });
@@ -162,6 +166,7 @@ async function adminRoutes(req, res, url, { token, admin, waiters }) {
   }
   if (!admin.session(req.headers.cookie)) return json(res, 401, { error: 'Iniciá sesión', configured: admin.enabled });
   if (req.method === 'GET' && p === '/api/admin/state') return json(res, 200, admin.adminState());
+  if (req.method === 'GET' && p === '/api/admin/logos') return json(res, 200, { hash: admin.logosHash, logos: admin.logos || [] });
   if (req.method === 'POST' && p === '/api/admin/command') {
     const body = await jsonBody(req, LIMITS.command);
     try { return json(res, 200, { ok: true, id: admin.push(body) }); } catch (e) { return json(res, 400, { error: e.message }); }

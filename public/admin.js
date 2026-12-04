@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 const SETTINGS = ['homeName', 'awayName', 'homeLogo', 'awayLogo', 'eventLogo', 'tournament', 'category'];
 let admin = null, score = null, pending = new Map(), timer = 0, dirty = false;
-let draft = {}, previewsShown = {};
+let draft = {}, previewsShown = {}, uploaded = {}, library = { hash: '', logos: [] }, picking = '';
 
 function toast(text, kind = '') {
   const t = $('toast'); t.textContent = text; t.dataset.kind = kind; t.hidden = false;
@@ -38,10 +38,10 @@ $('login').addEventListener('submit', async e => {
 $('logout').addEventListener('click', async () => { await fetch('api/admin/logout', { method: 'POST' }).catch(() => {}); showLogin(); });
 
 // --- órdenes a la PC del club ---
-async function send(type, data, { label, button } = {}) {
+async function send(type, data, { label, button, upload } = {}) {
   if (button) button.disabled = true;
   try {
-    const { id } = await api('api/admin/command', { method: 'POST', body: JSON.stringify({ type, data }), timeout: 20000 });
+    const { id } = await api('api/admin/command', { method: 'POST', body: JSON.stringify({ type, data, ...(upload ? { upload } : {}) }), timeout: 20000 });
     pending.set(id, { label, button, at: Date.now() });
     toast(label + ': enviando a la PC del club...');
     return id;
@@ -97,6 +97,8 @@ function render() {
   $('followStatus').textContent = !online ? '--' : !f ? 'Seguir juego no disponible en este lector' : f.connected === false ? 'Sin conexión con OBS' : f.mode === 'test' ? 'En prueba desde la PC del club' : (f.status || '');
 
   if (!dirty && admin?.settings) fillMatch(admin.settings);
+  $('logoHint').textContent = !online ? '' : admin?.logosCount ? `${admin.logosCount} escudos en la PC del club: tocá Elegir o escribí el nombre del equipo.` : 'No hay escudos en la carpeta de la PC del club.';
+  loadLibrary();
   $('homeLabel').textContent = admin?.settings?.homeName || 'Local';
   $('awayLabel').textContent = admin?.settings?.awayName || 'Visita';
 
@@ -122,7 +124,7 @@ function fillMatch(settings) {
   const form = $('matchForm');
   for (const k of ['homeName', 'awayName', 'tournament', 'category']) if (document.activeElement !== form.elements[k]) form.elements[k].value = settings[k] || '';
   for (const k of ['homeLogo', 'awayLogo', 'eventLogo']) showLogo(k, settings[k] || '');
-  draft = {};
+  draft = {}; uploaded = {};
 }
 function showLogo(key, value) {
   const img = document.querySelector(`[data-logo="${key}"]`);
@@ -146,16 +148,56 @@ function shrink(file) {
 }
 document.querySelectorAll('[data-file]').forEach(input => input.addEventListener('change', async () => {
   const file = input.files?.[0]; if (!file) return;
-  try { const data = await shrink(file); draft[input.dataset.file] = data; showLogo(input.dataset.file, data); dirty = true; }
+  try { const data = await shrink(file); draft[input.dataset.file] = data; uploaded[input.dataset.file] = true; showLogo(input.dataset.file, data); dirty = true; }
   catch (e) { toast(e.message, 'error'); }
   input.value = '';
 }));
-document.querySelectorAll('[data-clear]').forEach(b => b.addEventListener('click', () => { draft[b.dataset.clear] = ''; showLogo(b.dataset.clear, ''); dirty = true; }));
+document.querySelectorAll('[data-clear]').forEach(b => b.addEventListener('click', () => { draft[b.dataset.clear] = ''; delete uploaded[b.dataset.clear]; showLogo(b.dataset.clear, ''); dirty = true; }));
+
+// --- escudos guardados en la PC del club ---
+const norm = t => String(t || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+async function loadLibrary() {
+  if (!admin?.logosHash || admin.logosHash === library.hash) return;
+  try { library = await api('api/admin/logos', { timeout: 20000 }); renderGallery(); } catch {}
+}
+function choose(key, entry) {
+  draft[key] = 'club:' + entry.file; delete uploaded[key]; showLogo(key, entry.thumb); dirty = true;
+}
+function renderGallery() {
+  const q = norm($('gallerySearch').value), grid = $('galleryGrid');
+  const list = library.logos.filter(l => !q || norm(l.name).includes(q));
+  grid.replaceChildren(...list.map(l => {
+    const b = document.createElement('button'); b.type = 'button';
+    const img = document.createElement('img'); img.src = l.thumb; img.alt = '';
+    b.append(img, document.createTextNode(l.name));
+    b.setAttribute('aria-current', String(draft[picking] === 'club:' + l.file));
+    b.addEventListener('click', () => { choose(picking, l); $('gallery').close(); });
+    return b;
+  }));
+  $('galleryEmpty').hidden = list.length > 0;
+  $('galleryEmpty').textContent = library.logos.length ? 'No hay escudos con ese nombre.' : 'No hay escudos en la carpeta de la PC del club.';
+}
+document.querySelectorAll('[data-pick]').forEach(b => b.addEventListener('click', () => {
+  picking = b.dataset.pick;
+  $('galleryTitle').textContent = picking === 'eventLogo' ? 'Elegir logo' : 'Elegir escudo';
+  const name = picking === 'eventLogo' ? '' : $('matchForm').elements[picking.replace('Logo', 'Name')].value;
+  $('gallerySearch').value = ''; renderGallery(); $('gallery').showModal();
+  if (name && library.logos.some(l => norm(l.name).includes(norm(name)))) { $('gallerySearch').value = name; renderGallery(); }
+}));
+$('gallerySearch').addEventListener('input', renderGallery);
+$('galleryClose').addEventListener('click', () => $('gallery').close());
+// Escudo automático: si el nombre coincide con un archivo de la carpeta, se carga solo.
+for (const side of ['home', 'away']) $('matchForm').elements[side + 'Name'].addEventListener('change', e => {
+  const key = side + 'Logo', want = norm(e.target.value);
+  if (!want || uploaded[key]) return;
+  const hit = library.logos.find(l => norm(l.name) === want);
+  if (hit) { choose(key, hit); toast('Escudo de ' + hit.name + ' cargado de la PC del club', 'ok'); }
+});
 $('matchForm').addEventListener('submit', async e => {
   e.preventDefault();
   const form = e.target, data = { ...draft };
   for (const k of ['homeName', 'awayName', 'tournament', 'category']) data[k] = form.elements[k].value.trim();
-  const id = await send('settings', data, { label: 'Datos del partido', button: $('matchButton') });
+  const id = await send('settings', data, { label: 'Datos del partido', button: $('matchButton'), upload: { ...uploaded } });
   if (id) pending.get(id).onOk = () => { dirty = false; draft = {}; };
 });
 
