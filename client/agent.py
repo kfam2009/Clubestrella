@@ -20,6 +20,10 @@ from continuous_video import ContinuousVideo
 from obs_control import GraphicControl,make_control_server
 from follow_game import GameFollower
 from program_preview import ProgramPreview
+try:
+    from remote_admin import RemoteAdmin
+except ImportError:  # instalación sin el panel del administrador
+    RemoteAdmin = None
 
 ROOT = Path(__file__).resolve().parent
 
@@ -178,15 +182,20 @@ def main():
     follower=GameFollower(feed,port=config['obs_port'],source=config.get('game_source','camara 01'),court=config.get('follow_court'),vertical=float(config.get('follow_vertical',.66)),full_clock=str(config.get('follow_full_clock','10:00')))
     server=local_server(feed,uplink,game,port,follower)
     control_server=None
+    graphic=GraphicControl(port=config['obs_port']);graphic_url=f'http://127.0.0.1:{port}/graphics.html'
     try:
-        graphic=GraphicControl(port=config['obs_port']);graphic_url=f'http://127.0.0.1:{port}/graphics.html'
         # Older installations have an obs_control.py without cloud_origin: keep working with them.
         try:control_server=make_control_server(graphic,graphic_url=graphic_url,cloud_origin=config.get('cloud_url',''))
         except TypeError:control_server=make_control_server(graphic,graphic_url=graphic_url)
         threading.Thread(target=control_server.serve_forever,daemon=True).start()
     except OSError:logging.info('El control OBS ya esta abierto o su puerto no esta disponible.')
     threading.Thread(target=feed.run,daemon=True).start()
-    if not args.local_only:threading.Thread(target=uplink.run,daemon=True).start()
+    remote=None
+    if not args.local_only:
+        threading.Thread(target=uplink.run,daemon=True).start()
+        # Panel del administrador por internet: nombres, marcador, cámara y transmisión desde el celular.
+        if RemoteAdmin and config.get('remote_admin',True) is not False:
+            remote=RemoteAdmin(config,graphic=graphic,follower=follower,feed=feed,graphic_url=graphic_url);remote.start()
     else:uplink.message='Panel local · activo'
     threading.Thread(target=game.run,daemon=True).start()
     threading.Thread(target=follower.run,daemon=True).start()
@@ -197,6 +206,7 @@ def main():
     except KeyboardInterrupt:pass
     finally:
         game.close();follower.close();server.server_close()
+        if remote:remote.close()
         if control_server:control_server.shutdown();control_server.server_close()
 
 

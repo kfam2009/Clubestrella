@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EventEmitter } from 'node:events';
+import { AdminChannel, LIMITS } from './admin.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'public');
@@ -14,6 +15,10 @@ const ASSETS = new Map([
   ...['index.html', 'graphics.html'].map(n => ['/' + n, [n, 'text/html; charset=utf-8']]),
   ['/script.js', ['script.js', 'text/javascript; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
+  ['/admin', ['admin.html', 'text/html; charset=utf-8']],
+  ['/admin.html', ['admin.html', 'text/html; charset=utf-8']],
+  ['/admin.js', ['admin.js', 'text/javascript; charset=utf-8']],
+  ['/admin.css', ['admin.css', 'text/css; charset=utf-8']],
   ['/assets/panelgo-logo.png', ['assets/panelgo-logo.png', 'image/png']],
   ...[1, 2, 3, 4].map(n => [`/assets/page-04-image-0${n}.png`, [`assets/page-04-image-0${n}.png`, 'image/png']]),
 ]);
@@ -71,14 +76,20 @@ export class ScoreStore extends EventEmitter {
   }
 }
 
-async function jsonBody(req) {
+async function rawBody(req, limit = 16384) {
   let bytes = 0; const chunks = [];
   for await (const chunk of req) {
     bytes += chunk.length;
-    if (bytes > 16384) throw Object.assign(new Error('Peticion demasiado grande'), { status: 413 });
+    if (bytes > limit) throw Object.assign(new Error('Peticion demasiado grande'), { status: 413 });
     chunks.push(Buffer.from(chunk));
   }
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+  return Buffer.concat(chunks);
+}
+
+async function jsonBody(req, limit = 16384) {
+  if (!req.headers['content-type']?.startsWith('application/json')) throw Object.assign(new Error('Se requiere JSON'), { status: 415 });
+  const data = await rawBody(req, limit);
+  try { return JSON.parse(data.toString('utf8')); }
   catch { throw Object.assign(new Error('JSON invalido'), { status: 400 }); }
 }
 
@@ -87,21 +98,101 @@ function json(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-export function createHandler({ token, store = new ScoreStore() }) {
+function sameOrigin(req) {
+  const host = req.headers.host || '';
+  const origin = req.headers.origin;
+  const local = /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host);
+  return origin === `https://${host}` || (local && origin === `http://${host}`);
+}
+
+function clientIp(req) {
+  return String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket?.remoteAddress || '?';
+}
+
+// Panel del administrador (celular) y canal de órdenes hacia la PC del club.
+async function adminRoutes(req, res, url, { token, admin, waiters }) {
+  const p = url.pathname;
+  if (p.startsWith('/api/agent/')) {
+    if (!authorized(req.headers.authorization, token)) return json(res, 401, { error: 'No autorizado' });
+    if (req.method === 'GET' && p === '/api/agent/commands') {
+      const after = Number(url.searchParams.get('after')) || 0;
+      const reply = () => json(res, 200, { boot: admin.boot, commands: admin.take(after), wantPreview: admin.wantPreview() });
+      if (admin.pending(after).length || url.searchParams.get('wait') === '0') return reply();
+      // Espera larga: la orden llega a la PC del club apenas el administrador toca el botón.
+      await new Promise(resolve => {
+        const done = () => { clearTimeout(timer); admin.off('command', done); waiters.delete(done); resolve(); };
+        const timer = setTimeout(done, 15000); timer.unref?.();
+        admin.on('command', done); waiters.add(done); res.once('close', done);
+      });
+      if (!res.writableEnded && !res.destroyed) reply();
+      return;
+    }
+    if (req.method === 'POST' && p === '/api/agent/status') {
+      const body = await jsonBody(req, LIMITS.status);
+      try { return json(res, 200, { ok: true, ...admin.acceptStatus(body) }); } catch (e) { return json(res, 400, { error: e.message }); }
+    }
+    if (req.method === 'POST' && p === '/api/agent/settings') {
+      const body = await jsonBody(req, LIMITS.settings);
+      try { admin.acceptSettings(body); return json(res, 200, { ok: true }); } catch (e) { return json(res, 400, { error: e.message }); }
+    }
+    if (req.method === 'POST' && p === '/api/agent/result') {
+      const body = await jsonBody(req, 4096);
+      return json(res, admin.result(body) ? 200 : 404, { ok: true });
+    }
+    if (req.method === 'POST' && p === '/api/agent/preview') {
+      if (req.headers['content-type'] !== 'image/jpeg') return json(res, 415, { error: 'Se requiere JPEG' });
+      const data = await rawBody(req, LIMITS.preview);
+      try { admin.acceptPreview(url.searchParams.get('kind'), data); return json(res, 200, { ok: true }); } catch (e) { return json(res, 400, { error: e.message }); }
+    }
+    return json(res, 404, { error: 'No encontrado' });
+  }
+  // --- administrador ---
+  if (req.method === 'POST' && !sameOrigin(req)) return json(res, 403, { error: 'Origen no permitido' });
+  if (req.method === 'POST' && p === '/api/admin/login') {
+    if (!admin.enabled) return json(res, 503, { error: 'Falta configurar ADMIN_PASSWORD en Render' });
+    const body = await jsonBody(req, 2048);
+    const result = admin.login(typeof body?.password === 'string' ? body.password : '', clientIp(req));
+    if (!result.ok) return json(res, result.status, { error: result.error });
+    res.setHeader('Set-Cookie', result.cookie);
+    return json(res, 200, { ok: true });
+  }
+  if (req.method === 'POST' && p === '/api/admin/logout') {
+    res.setHeader('Set-Cookie', admin.logoutCookie());
+    return json(res, 200, { ok: true });
+  }
+  if (!admin.session(req.headers.cookie)) return json(res, 401, { error: 'Iniciá sesión', configured: admin.enabled });
+  if (req.method === 'GET' && p === '/api/admin/state') return json(res, 200, admin.adminState());
+  if (req.method === 'POST' && p === '/api/admin/command') {
+    const body = await jsonBody(req, LIMITS.command);
+    try { return json(res, 200, { ok: true, id: admin.push(body) }); } catch (e) { return json(res, 400, { error: e.message }); }
+  }
+  const preview = p.match(/^\/api\/admin\/preview\/(program|board)\.jpg$/);
+  if (req.method === 'GET' && preview) {
+    const image = admin.previews.get(preview[1]);
+    if (!image) return json(res, 404, { error: 'Sin imagen' });
+    res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': image.data.length, 'Cache-Control': 'no-store' });
+    return res.end(image.data);
+  }
+  return json(res, 404, { error: 'No encontrado' });
+}
+
+export function createHandler({ token, store = new ScoreStore(), admin = new AdminChannel({ password: process.env.ADMIN_PASSWORD || '', secret: token }) }) {
   const streams = new Set();
+  const waiters = new Set();
   const handler = async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     const url = new URL(req.url, 'http://localhost');
+    if (url.pathname.startsWith('/admin') || url.pathname.startsWith('/api/admin/')) res.setHeader('X-Frame-Options', 'DENY');
     try {
       if (req.method === 'GET' && url.pathname === '/healthz') return json(res, 200, { ok: true, service: 'club-estrella' });
       if (req.method === 'POST' && url.pathname === '/api/ingest') {
         if (!authorized(req.headers.authorization, token)) return json(res, 401, { error: 'No autorizado' });
-        if (!req.headers['content-type']?.startsWith('application/json')) return json(res, 415, { error: 'Se requiere JSON' });
         const body = await jsonBody(req);
         try { store.accept(body); } catch (e) { return json(res, 400, { error: e.message }); }
         return json(res, 200, { ok: true, revision: store.revision });
       }
+      if (url.pathname.startsWith('/api/admin/') || url.pathname.startsWith('/api/agent/')) return await adminRoutes(req, res, url, { token, admin, waiters });
       if (req.method === 'GET' && ['/api/state', '/live-state.json'].includes(url.pathname)) return json(res, 200, store.snapshot());
       if (req.method === 'GET' && url.pathname === '/api/events') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
@@ -124,7 +215,7 @@ export function createHandler({ token, store = new ScoreStore() }) {
       else res.end();
     }
   };
-  return { handler, close: () => { for (const stream of streams) stream.end(); } };
+  return { handler, admin, close: () => { for (const stream of streams) stream.end(); for (const done of waiters) done(); } };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -133,6 +224,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.error('Configurar INGEST_TOKEN con una clave privada de al menos 32 caracteres.');
     process.exitCode = 1;
   } else {
+    if ((process.env.ADMIN_PASSWORD || '').length < 8) console.warn('Panel del administrador desactivado: configurar ADMIN_PASSWORD (8 caracteres o mas).');
     const app = createHandler({ token });
     const server = http.createServer(app.handler);
     server.requestTimeout = 15000; server.headersTimeout = 10000;

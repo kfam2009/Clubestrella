@@ -107,6 +107,7 @@ function persist() {
   const config = Object.fromEntries(Object.entries(state).filter(([key]) => !liveKeys.includes(key)));
   if (!liveMode) Object.assign(config, Object.fromEntries(liveKeys.map(k => [k,state[k]])));
   localStorage.setItem(storageKey, JSON.stringify(config));
+  if (typeof lastLocalEdit !== 'undefined') lastLocalEdit = Date.now();
   scheduleOBSSettings();
 }
 document.querySelectorAll('[data-scorebug]').forEach(target => target.replaceChildren(document.getElementById('scorebugTemplate').content.cloneNode(true)));
@@ -175,6 +176,21 @@ obsGraphicButton?.addEventListener('click',async()=>{
 });
 if(obsGraphicButton){refreshOBSGraphic();setInterval(refreshOBSGraphic,3000);}
 
+// Si el administrador cambió nombres o escudos desde el celular, este panel los toma (no los pisa).
+let lastOBSSettings='',lastLocalEdit=0;
+async function adoptOBSSettings(){
+ if(Date.now()-lastLocalEdit<5000||document.activeElement?.matches?.('input'))return;
+ try{
+  const r=await fetch('http://127.0.0.1:8774/settings',{cache:'no-store',signal:AbortSignal.timeout(2500)});if(!r.ok)return;
+  const settings=await r.json(),key=JSON.stringify(settings);if(key===lastOBSSettings)return;
+  const first=!lastOBSSettings;lastOBSSettings=key;if(first&&!localStorage.getItem(storageKey))return;
+  let changed=false;
+  for(const k of ['homeName','awayName','homeLogo','awayLogo','eventLogo','tournament','category'])if(typeof settings[k]==='string'&&state[k]!==settings[k]){state[k]=settings[k];changed=true;}
+  if(changed){localStorage.setItem(storageKey,JSON.stringify(Object.fromEntries(Object.entries(state).filter(([key])=>!liveKeys.includes(key)))));render();}
+ }catch{}
+}
+if(obsGraphicButton){setTimeout(adoptOBSSettings,1500);setInterval(adoptOBSSettings,3000);}
+
 // Names and logos are explicitly shared with the OBS renderer, not only localStorage.
 const obsSettingsButton=document.getElementById('obsSettingsButton');
 let obsSettingsTimer=0;
@@ -187,6 +203,7 @@ async function syncOBSSettings() {
   const settings=Object.fromEntries(['homeName','awayName','homeLogo','awayLogo','eventLogo','tournament','category'].map(k=>[k,state[k]||'']));
   const r=await fetch('http://127.0.0.1:8774/settings',{method:'POST',headers:{'Content-Type':'application/json','X-Panel-Token':obsGraphicToken},body:JSON.stringify(settings),signal:AbortSignal.timeout(5000)});
   if(!r.ok)throw Error();
+  try{lastOBSSettings=JSON.stringify((await r.json()).settings);}catch{}
   localStorage.setItem('club-estrella-obs-linked','1');obsSettingsButton.textContent='Datos enviados a OBS ✓';return true;
  }catch{obsSettingsButton.textContent='No se pudieron enviar los datos';return false;}
  finally{obsSettingsButton.disabled=false;}

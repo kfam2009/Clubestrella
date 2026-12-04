@@ -1,0 +1,168 @@
+"""Prueba de punta a punta: celular del administrador -> Render (server.mjs real) -> lector -> OBS simulado."""
+import http.cookiejar
+import json
+import os
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+import unittest
+import urllib.request
+from pathlib import Path
+
+import obs_control
+import remote_admin
+from remote_admin import RemoteAdmin
+
+ROOT = Path(__file__).resolve().parent.parent
+TOKEN = 't' * 40
+PASSWORD = 'clave-del-club'
+
+
+class FakeOBS:
+    state = None
+
+    def __init__(self):
+        self.s = FakeOBS.state
+
+    def request(self, kind, data=None):
+        s = self.s
+        s['calls'].append(kind)
+        if kind == 'GetStreamStatus':
+            return {'outputActive': s['live'], 'outputReconnecting': False, 'outputTimecode': '00:01:02.000',
+                    'outputSkippedFrames': 3, 'outputTotalFrames': 1500, 'outputBytes': s['bytes']}
+        if kind == 'StartStream':
+            if not s['config'].get('key'):
+                raise RuntimeError('sin clave')
+            s['live'] = True; return {}
+        if kind == 'StopStream':
+            s['live'] = False; return {}
+        if kind == 'GetStreamServiceSettings':
+            return {'streamServiceType': 'rtmp_custom', 'streamServiceSettings': dict(s['config'])}
+        if kind == 'SetStreamServiceSettings':
+            s['config'] = dict(data['streamServiceSettings']); return {}
+        if kind == 'GetCurrentProgramScene':
+            return {'currentProgramSceneName': 'Juego'}
+        if kind == 'GetSourceScreenshot':
+            return {'imageData': 'data:image/jpg;base64,/9j/4AAQ'}
+        raise AssertionError(kind)
+
+    def close(self):
+        pass
+
+
+class FakeGraphic:
+    def __init__(self):
+        self.ready, self.enabled = False, False
+
+    def status(self):
+        return {'ready': self.ready, 'enabled': self.enabled, 'scene': 'Juego', 'source': 'x', 'safetyLocked': False}
+
+    def install(self, url):
+        self.ready = True; return self.status()
+
+    def set_enabled(self, enabled):
+        self.enabled = enabled; return self.status()
+
+
+class FakeFollower:
+    mode = 'fixed'
+
+    def set_mode(self, mode):
+        if mode not in ('fixed', 'follow', 'test'):
+            raise ValueError('Modo invalido')
+        self.mode = mode
+
+    def snapshot(self):
+        return {'mode': self.mode, 'status': 'ok', 'connected': True}
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0)); return s.getsockname()[1]
+
+
+@unittest.skipUnless(shutil.which('node'), 'node no instalado')
+class EndToEnd(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.port = free_port()
+        cls.base = f'http://127.0.0.1:{cls.port}'
+        cls.node = subprocess.Popen(['node', str(ROOT / 'server.mjs')], env={**os.environ, 'PORT': str(cls.port), 'INGEST_TOKEN': TOKEN, 'ADMIN_PASSWORD': PASSWORD},
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(50):
+            try:
+                urllib.request.urlopen(cls.base + '/healthz', timeout=1); break
+            except Exception:
+                time.sleep(.1)
+        cls.tmp = tempfile.TemporaryDirectory()
+        obs_control.SETTINGS_PATH = Path(cls.tmp.name) / 'settings.json'
+        remote_admin.read_graphic_settings = lambda: obs_control.read_graphic_settings(obs_control.SETTINGS_PATH)
+        remote_admin.save_graphic_settings = lambda v: obs_control.save_graphic_settings(v, obs_control.SETTINGS_PATH)
+        FakeOBS.state = {'live': False, 'bytes': 0, 'calls': [], 'config': {'server': 'rtmp://a.rtmp.youtube.com/live2', 'key': 'vieja-clave-1234'}}
+        cls.graphic, cls.follower = FakeGraphic(), FakeFollower()
+        cls.agent = RemoteAdmin({'cloud_url': cls.base, 'ingest_token': TOKEN}, graphic=cls.graphic, follower=cls.follower, obs_factory=FakeOBS)
+        cls.agent.start()
+        # "Celular": login con cookie
+        body = json.dumps({'password': PASSWORD}).encode()
+        r = urllib.request.urlopen(urllib.request.Request(cls.base + '/api/admin/login', data=body, method='POST',
+                                   headers={'Content-Type': 'application/json', 'Origin': cls.base}), timeout=5)
+        cls.cookie = r.headers['Set-Cookie'].split(';')[0]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.agent.close(); cls.node.terminate(); cls.node.wait(5); cls.tmp.cleanup()
+
+    def admin(self, path, body=None):
+        req = urllib.request.Request(self.base + path, data=None if body is None else json.dumps(body).encode(), method='GET' if body is None else 'POST',
+                                     headers={'Content-Type': 'application/json', 'Origin': self.base, 'Cookie': self.cookie})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return json.load(r)
+
+    def run_command(self, type_, data, wait=12):
+        cid = self.admin('/api/admin/command', {'type': type_, 'data': data})['id']
+        end = time.time() + wait
+        while time.time() < end:
+            r = self.admin('/api/admin/state')['results'].get(str(cid))
+            if r and r['state'] in ('ok', 'error'):
+                return r
+            time.sleep(.1)
+        self.fail('sin respuesta de la PC del club')
+
+    def test_1_names_and_logos(self):
+        r = self.run_command('settings', {'homeName': 'ESTRELLA', 'awayName': 'PACÍFICO', 'homeLogo': 'data:image/png;base64,iVBORw0KGgo='})
+        self.assertEqual(r['state'], 'ok', r)
+        self.assertEqual(obs_control.read_graphic_settings(obs_control.SETTINGS_PATH)['awayName'], 'PACÍFICO')
+        time.sleep(2.5)
+        self.assertEqual(self.admin('/api/admin/state')['settings']['awayName'], 'PACÍFICO')
+
+    def test_2_show_scoreboard(self):
+        r = self.run_command('graphic', {'enabled': True})
+        self.assertEqual((r['state'], r['message']), ('ok', 'Marcador en pantalla'))
+        self.assertTrue(self.graphic.ready and self.graphic.enabled)
+
+    def test_3_follow(self):
+        self.assertEqual(self.run_command('follow', {'mode': 'follow'})['state'], 'ok')
+        self.assertEqual(self.follower.mode, 'follow')
+
+    def test_4_stream_key_and_live(self):
+        r = self.run_command('streamConfig', {'server': 'rtmp://a.rtmp.youtube.com/live2', 'key': 'abcd-efgh-ijkl-9876'})
+        self.assertEqual(r['state'], 'ok', r); self.assertIn('9876', r['message']); self.assertNotIn('abcd', r['message'])
+        self.assertEqual(FakeOBS.state['config']['key'], 'abcd-efgh-ijkl-9876')
+        r = self.run_command('streamConfig', {'server': 'rtmp://otro/live', 'key': ''})
+        self.assertEqual(FakeOBS.state['config'], {'server': 'rtmp://otro/live', 'key': 'abcd-efgh-ijkl-9876', 'use_auth': False})
+        self.assertEqual(self.run_command('stream', {'action': 'start'})['message'], 'Transmisión iniciada · AL AIRE')
+        r = self.run_command('streamConfig', {'server': 'rtmp://x/live', 'key': 'zzzz-zzzz'})
+        self.assertEqual(r['state'], 'error')  # no se cambia al aire
+        time.sleep(2.5)
+        st = self.admin('/api/admin/state')
+        self.assertTrue(st['online']); self.assertTrue(st['agent']['stream']['active'])
+        self.assertEqual(st['agent']['streamConfig']['keyHint'], '9876')
+        self.assertNotIn('abcd-efgh', json.dumps(st))
+        self.assertEqual(self.run_command('stream', {'action': 'stop'})['message'], 'Transmisión detenida')
+        self.assertFalse(FakeOBS.state['live'])
+
+
+if __name__ == '__main__':
+    unittest.main()

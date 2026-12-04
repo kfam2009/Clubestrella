@@ -1,0 +1,198 @@
+// Panel del administrador del club: todo pasa por Render, sin entrar a la PC.
+const $ = id => document.getElementById(id);
+const SETTINGS = ['homeName', 'awayName', 'homeLogo', 'awayLogo', 'eventLogo', 'tournament', 'category'];
+let admin = null, score = null, pending = new Map(), timer = 0, dirty = false;
+let draft = {}, previewsShown = {};
+
+function toast(text, kind = '') {
+  const t = $('toast'); t.textContent = text; t.dataset.kind = kind; t.hidden = false;
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => { t.hidden = true; }, kind === 'error' ? 7000 : 3500);
+}
+function confirmBox(text, yes) {
+  const d = $('confirm'); $('confirmText').textContent = text; $('confirmYes').textContent = yes;
+  return new Promise(resolve => { d.onclose = () => resolve(d.returnValue === 'yes'); d.returnValue = ''; d.showModal(); });
+}
+async function api(path, options = {}) {
+  const r = await fetch(path, { cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(options.timeout || 8000), ...options,
+    headers: options.body ? { 'Content-Type': 'application/json' } : {} });
+  if (r.status === 401) { showLogin(); throw Object.assign(Error('Sesión vencida'), { auth: true }); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw Error(data.error || 'Error ' + r.status);
+  return data;
+}
+
+// --- ingreso ---
+function showLogin(message = '') {
+  clearTimeout(timer); $('app').hidden = true; $('login').hidden = false; $('loginMsg').textContent = message;
+  setTimeout(() => $('password').focus(), 50);
+}
+$('login').addEventListener('submit', async e => {
+  e.preventDefault(); $('loginMsg').textContent = 'Ingresando...';
+  try {
+    const r = await fetch('api/admin/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: $('password').value }) });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) { $('loginMsg').textContent = data.error || 'No se pudo ingresar'; return; }
+    $('password').value = ''; start();
+  } catch { $('loginMsg').textContent = 'Sin conexión. Probá de nuevo.'; }
+});
+$('logout').addEventListener('click', async () => { await fetch('api/admin/logout', { method: 'POST' }).catch(() => {}); showLogin(); });
+
+// --- órdenes a la PC del club ---
+async function send(type, data, { label, button } = {}) {
+  if (button) button.disabled = true;
+  try {
+    const { id } = await api('api/admin/command', { method: 'POST', body: JSON.stringify({ type, data }), timeout: 20000 });
+    pending.set(id, { label, button, at: Date.now() });
+    toast(label + ': enviando a la PC del club...');
+    return id;
+  } catch (e) { if (!e.auth) toast(e.message, 'error'); if (button) button.disabled = false; }
+}
+function checkResults() {
+  for (const [id, p] of pending) {
+    const r = admin?.results?.[id];
+    if (r && (r.state === 'ok' || r.state === 'error')) {
+      pending.delete(id); if (p.button) p.button.disabled = false;
+      toast(r.state === 'ok' ? (r.message || p.label + ' listo') : (r.message || 'No se pudo: ' + p.label), r.state === 'ok' ? 'ok' : 'error');
+      if (r.state === 'ok' && p.onOk) p.onOk();
+    } else if (Date.now() - p.at > 20000) {
+      pending.delete(id); if (p.button) p.button.disabled = false;
+      toast('La PC del club no respondió. Revisá que el lector esté abierto.', 'error');
+    }
+  }
+}
+
+// --- pantalla ---
+function setPill(node, text, state) { node.textContent = text; node.dataset.state = state; }
+function render() {
+  const a = admin?.agent, online = admin?.online;
+  setPill($('pc'), online ? 'PC conectada' : 'PC sin conexión', online ? 'on' : 'off');
+  $('offline').hidden = !!online;
+
+  const s = a?.stream || {};
+  const live = online && s.active;
+  setPill($('air'), !online ? 'SIN DATOS' : s.reconnecting ? 'RECONECTANDO' : live ? 'AL AIRE' : 'FUERA DEL AIRE', live ? (s.reconnecting ? 'warn' : 'live') : 'off');
+  $('timecode').textContent = live && s.timecode ? String(s.timecode).slice(0, 8) : '--';
+  $('kbps').textContent = live && s.kbps ? (s.kbps / 1000).toFixed(1) + ' Mbps' : '--';
+  $('dropped').textContent = live && s.total ? `${s.skipped || 0} (${((s.skipped || 0) / s.total * 100).toFixed(1)}%)` : '--';
+  const sb = $('streamButton');
+  if (!pendingType('stream')) sb.disabled = !online || !a?.obs;
+  sb.textContent = live ? 'Detener transmisión' : 'Iniciar transmisión';
+  sb.classList.toggle('stop', !!live); sb.classList.toggle('go', !live);
+  const c = a?.streamConfig;
+  $('streamCurrent').textContent = c?.server ? `Configuración actual: ${c.server}${c.keyHint ? ' · clave terminada en ' + c.keyHint : ' · sin clave'}` : (c?.error || 'Configuración actual: --');
+  if (!pendingType('streamConfig')) $('streamConfigButton').disabled = !online || !!live;
+  if (c?.server && !$('streamServer').value && document.activeElement !== $('streamServer')) $('streamServer').value = c.server;
+
+  const g = a?.graphic || {};
+  setPill($('graphicState'), !online ? '--' : g.error ? 'OBS sin conexión' : !g.ready ? 'SIN AGREGAR' : g.enabled ? 'EN PANTALLA' : 'OCULTO', g.enabled ? 'on' : 'off');
+  const gb = $('graphicButton');
+  if (!pendingType('graphic')) gb.disabled = !online || !!g.error || (g.safetyLocked && !g.enabled);
+  gb.textContent = g.enabled ? 'Ocultar marcador' : 'Mostrar marcador';
+
+  const f = a?.follow;
+  document.querySelectorAll('[data-follow]').forEach(b => {
+    b.setAttribute('aria-pressed', String(f?.mode === b.dataset.follow));
+    if (!pendingType('follow')) b.disabled = !online || !f;
+  });
+  $('followStatus').textContent = !online ? '--' : !f ? 'Seguir juego no disponible en este lector' : f.connected === false ? 'Sin conexión con OBS' : f.mode === 'test' ? 'En prueba desde la PC del club' : (f.status || '');
+
+  if (!dirty && admin?.settings) fillMatch(admin.settings);
+  $('homeLabel').textContent = admin?.settings?.homeName || 'Local';
+  $('awayLabel').textContent = admin?.settings?.awayName || 'Visita';
+
+  for (const kind of ['program', 'board']) {
+    const at = admin?.previews?.[kind];
+    if (at && previewsShown[kind] !== at) {
+      previewsShown[kind] = at; const img = $(kind + 'Preview');
+      img.src = `api/admin/preview/${kind}.jpg?t=${at}`; img.hidden = false; $(kind + 'Empty').hidden = true;
+    }
+  }
+  const age = admin?.previews?.program ? Math.round((admin.now - admin.previews.program) / 1000) : null;
+  $('previewAge').textContent = age === null ? '' : age < 8 ? 'en vivo · cada 3 s' : `hace ${age} s`;
+}
+function renderScore() {
+  if (!score) return;
+  for (const k of ['clock', 'homeScore', 'awayScore', 'period']) $(k).textContent = score[k] ?? '--';
+  $('readStatus').textContent = score.status || '';
+}
+function pendingType(type) { for (const id of pending.keys()) if (admin?.results?.[id]?.type === type) return true; return false; }
+
+// --- partido ---
+function fillMatch(settings) {
+  const form = $('matchForm');
+  for (const k of ['homeName', 'awayName', 'tournament', 'category']) if (document.activeElement !== form.elements[k]) form.elements[k].value = settings[k] || '';
+  for (const k of ['homeLogo', 'awayLogo', 'eventLogo']) showLogo(k, settings[k] || '');
+  draft = {};
+}
+function showLogo(key, value) {
+  const img = document.querySelector(`[data-logo="${key}"]`);
+  img.hidden = !value; if (value && img.getAttribute('src') !== value) img.src = value;
+}
+$('matchForm').addEventListener('input', () => { dirty = true; });
+function shrink(file) {
+  // Escudos livianos: máximo 320 px, PNG para conservar la transparencia.
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, 320 / Math.max(img.width, img.height));
+      const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(img.width * scale)); c.height = Math.max(1, Math.round(img.height * scale));
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+      const png = c.toDataURL('image/png');
+      resolve(png.length < 1_400_000 ? png : c.toDataURL('image/jpeg', .85));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(Error('No se pudo abrir la imagen')); };
+    img.src = url;
+  });
+}
+document.querySelectorAll('[data-file]').forEach(input => input.addEventListener('change', async () => {
+  const file = input.files?.[0]; if (!file) return;
+  try { const data = await shrink(file); draft[input.dataset.file] = data; showLogo(input.dataset.file, data); dirty = true; }
+  catch (e) { toast(e.message, 'error'); }
+  input.value = '';
+}));
+document.querySelectorAll('[data-clear]').forEach(b => b.addEventListener('click', () => { draft[b.dataset.clear] = ''; showLogo(b.dataset.clear, ''); dirty = true; }));
+$('matchForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const form = e.target, data = { ...draft };
+  for (const k of ['homeName', 'awayName', 'tournament', 'category']) data[k] = form.elements[k].value.trim();
+  const id = await send('settings', data, { label: 'Datos del partido', button: $('matchButton') });
+  if (id) pending.get(id).onOk = () => { dirty = false; draft = {}; };
+});
+
+// --- botones ---
+$('graphicButton').addEventListener('click', () => {
+  const enabled = !admin?.agent?.graphic?.enabled;
+  send('graphic', { enabled }, { label: enabled ? 'Mostrar marcador' : 'Ocultar marcador', button: $('graphicButton') });
+});
+$('streamButton').addEventListener('click', async () => {
+  const live = admin?.agent?.stream?.active;
+  const ok = await confirmBox(live ? '¿Detener la transmisión? El vivo se corta para todos.' : '¿Iniciar la transmisión en vivo?', live ? 'Detener' : 'Iniciar');
+  if (ok) send('stream', { action: live ? 'stop' : 'start' }, { label: live ? 'Detener transmisión' : 'Iniciar transmisión', button: $('streamButton') });
+});
+document.querySelectorAll('[data-follow]').forEach(b => b.addEventListener('click', () => {
+  if (b.getAttribute('aria-pressed') === 'true') return;
+  send('follow', { mode: b.dataset.follow }, { label: b.textContent });
+}));
+document.querySelectorAll('[data-server]').forEach(b => b.addEventListener('click', () => { $('streamServer').value = b.dataset.server; }));
+$('showKey').addEventListener('click', () => {
+  const k = $('streamKey'); k.type = k.type === 'password' ? 'text' : 'password'; $('showKey').textContent = k.type === 'password' ? 'Ver' : 'Ocultar';
+});
+$('streamConfigButton').addEventListener('click', async () => {
+  const server = $('streamServer').value.trim(), key = $('streamKey').value.trim();
+  if (!/^(rtmps?|srt):\/\/\S+$/i.test(server)) { toast('La URL debe empezar con rtmp://, rtmps:// o srt://', 'error'); return; }
+  const id = await send('streamConfig', { server, key }, { label: 'URL y clave', button: $('streamConfigButton') });
+  if (id) pending.get(id).onOk = () => { $('streamKey').value = ''; $('streamKey').type = 'password'; $('showKey').textContent = 'Ver'; };
+});
+
+// --- ciclo ---
+async function tick() {
+  clearTimeout(timer);
+  try {
+    const [a, s] = await Promise.all([api('api/admin/state'), fetch('api/state', { cache: 'no-store' }).then(r => r.json()).catch(() => null)]);
+    admin = a; score = s; render(); renderScore(); checkResults();
+  } catch (e) { if (e.auth) return; setPill($('pc'), 'Sin internet', 'off'); }
+  timer = setTimeout(tick, document.hidden ? 5000 : 1500);
+}
+function start() { $('login').hidden = true; $('app').hidden = false; tick(); }
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !$('app').hidden) tick(); });
+fetch('api/admin/state', { cache: 'no-store' }).then(r => r.status === 401 ? r.json().then(d => showLogin(d.configured === false ? 'Falta configurar la contraseña en Render.' : '')) : start()).catch(() => showLogin('Sin conexión.'));

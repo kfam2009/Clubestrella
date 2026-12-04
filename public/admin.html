@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#111111"><meta name="robots" content="noindex">
+<title>Club Estrella · Administrador</title><link rel="icon" href="assets/panelgo-logo.png"><link rel="stylesheet" href="admin.css?v=1"></head>
+<body>
+<header class="top"><img src="assets/panelgo-logo.png" alt="Panel Go"><div><strong>Club Estrella</strong><span>Administrador</span></div><span id="pc" class="pill" data-state="off">PC del club</span></header>
+
+<form id="login" class="card login" hidden>
+  <h1>Ingresar</h1>
+  <p>Contraseña del administrador del club.</p>
+  <label>Contraseña<input id="password" type="password" autocomplete="current-password" required></label>
+  <button type="submit" class="big">Entrar</button>
+  <p id="loginMsg" class="msg" role="alert"></p>
+</form>
+
+<main id="app" hidden>
+  <p id="offline" class="banner" hidden>La PC del club no responde. Revisá que esté prendida, con internet y con el lector abierto.</p>
+
+  <section class="card">
+    <div class="head"><h2>Transmisión</h2><span id="air" class="pill" data-state="off">FUERA DEL AIRE</span></div>
+    <dl class="stats"><div><dt>Tiempo</dt><dd id="timecode">--</dd></div><div><dt>Calidad</dt><dd id="kbps">--</dd></div><div><dt>Perdidos</dt><dd id="dropped">--</dd></div></dl>
+    <button id="streamButton" class="big go" type="button" disabled>Iniciar transmisión</button>
+    <details class="sub" id="streamConfigBox"><summary>URL y clave de transmisión</summary>
+      <p class="hint" id="streamCurrent">Configuración actual: --</p>
+      <label>URL del servidor<input id="streamServer" inputmode="url" autocomplete="off" spellcheck="false" placeholder="rtmp://a.rtmp.youtube.com/live2"></label>
+      <div class="quick"><button type="button" data-server="rtmp://a.rtmp.youtube.com/live2">YouTube</button><button type="button" data-server="rtmps://live-api-s.facebook.com:443/rtmp/">Facebook</button></div>
+      <label>Clave de transmisión<span class="keyrow"><input id="streamKey" type="password" autocomplete="off" spellcheck="false" placeholder="Pegá la clave"><button type="button" id="showKey" aria-label="Mostrar clave">Ver</button></span></label>
+      <p class="hint">Si dejás la clave vacía se mantiene la que ya está en OBS. Solo se puede cambiar fuera del aire.</p>
+      <button id="streamConfigButton" type="button">Guardar en OBS</button>
+    </details>
+  </section>
+
+  <section class="card">
+    <div class="head"><h2>Marcador</h2><span id="graphicState" class="pill" data-state="off">--</span></div>
+    <dl class="score"><div><dt id="homeLabel">Local</dt><dd id="homeScore">--</dd></div><div><dt>Reloj</dt><dd id="clock">--:--</dd></div><div><dt id="awayLabel">Visita</dt><dd id="awayScore">--</dd></div><div><dt>Per.</dt><dd id="period">--</dd></div></dl>
+    <p class="hint" id="readStatus">Esperando lectura del tablero</p>
+    <button id="graphicButton" class="big" type="button" disabled>Mostrar marcador</button>
+  </section>
+
+  <section class="card">
+    <h2>Partido</h2>
+    <form id="matchForm" class="match">
+      <fieldset><legend>Local</legend><label>Nombre<input name="homeName" maxlength="40" autocomplete="off"></label>
+        <div class="logo"><img data-logo="homeLogo" alt="" hidden><label class="file">Escudo<input type="file" accept="image/*" data-file="homeLogo"></label><button type="button" data-clear="homeLogo">Quitar</button></div></fieldset>
+      <fieldset><legend>Visitante</legend><label>Nombre<input name="awayName" maxlength="40" autocomplete="off"></label>
+        <div class="logo"><img data-logo="awayLogo" alt="" hidden><label class="file">Escudo<input type="file" accept="image/*" data-file="awayLogo"></label><button type="button" data-clear="awayLogo">Quitar</button></div></fieldset>
+      <fieldset><legend>Torneo</legend><label>Torneo<input name="tournament" maxlength="60" autocomplete="off"></label><label>Categoría / zona<input name="category" maxlength="60" autocomplete="off"></label>
+        <div class="logo"><img data-logo="eventLogo" alt="" hidden><label class="file">Logo de categoría<input type="file" accept="image/*" data-file="eventLogo"></label><button type="button" data-clear="eventLogo">Quitar</button></div></fieldset>
+      <button class="big" type="submit" id="matchButton">Guardar en el marcador</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <div class="head"><h2>Cámara de juego</h2></div>
+    <div class="segmented" role="group" aria-label="Cámara de juego"><button type="button" data-follow="fixed">Cámara fija</button><button type="button" data-follow="follow">Seguir juego</button></div>
+    <p class="hint" id="followStatus">--</p>
+  </section>
+
+  <section class="card">
+    <div class="head"><h2>Monitores</h2><span class="hint" id="previewAge"></span></div>
+    <figure><figcaption>Salida de OBS</figcaption><img id="programPreview" alt="Salida de OBS" hidden><p class="empty" id="programEmpty">Sin imagen todavía</p></figure>
+    <figure><figcaption>Tablero</figcaption><img id="boardPreview" alt="Tablero" hidden><p class="empty" id="boardEmpty">Sin imagen todavía</p></figure>
+  </section>
+
+  <button id="logout" type="button" class="link">Cerrar sesión</button>
+</main>
+
+<div id="toast" role="status" hidden></div>
+<dialog id="confirm"><form method="dialog"><p id="confirmText"></p><div class="actions"><button value="no">Cancelar</button><button value="yes" class="danger" id="confirmYes">Confirmar</button></div></form></dialog>
+<script src="admin.js?v=1"></script>
+</body></html>
