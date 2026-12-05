@@ -6,7 +6,7 @@ Si el archivo nuevo tiene un error, se sigue usando el anterior.
 import numpy as np
 from PIL import Image, ImageDraw
 
-LOGIC_VERSION = '2026.12.05.3'
+LOGIC_VERSION = '2026.12.05.4'
 W, H = 320, 180
 
 
@@ -49,6 +49,9 @@ class Follower:
         self.wide_for = self.tight_for = 0.
         self.target_center = .5
         self.history = []
+        self.motion_history = []
+        self.motion_cols = None
+        self.lead_pos, self.lead_hold = .5, 0.
         self.rushing = False
         self.opened_by_clock = False
         self.running_for = 0.
@@ -91,8 +94,11 @@ class Follower:
         moving, present = self.clean(moving), self.clean(present)
         self.on_court = float(present.sum())
         weight = present * self.presence_weight + moving
+        motion = moving.astype(np.float32)
         if color_weight is not None:
             weight = weight * color_weight[1:-1, 1:-1]
+            motion = motion * color_weight[1:-1, 1:-1]
+        self.motion_cols = motion.sum(axis=0)
         return weight.sum(axis=0)
 
     @staticmethod
@@ -109,6 +115,7 @@ class Follower:
         cols = self.columns(frame)
         if cols is not None:
             self.history = (self.history + [cols])[-max(2, int(self.fps * 1.6)):]
+            self.motion_history = (self.motion_history + [self.motion_cols])[-max(2, int(self.fps * 1.6)):]
         total = sum(self.history) if self.history else None
         # Contraataque: si en las últimas lecturas la gente se fue toda hacia un lado, no esperar el promedio
         # de 1,6 s; seguir solo el último medio segundo para arrancar enseguida.
@@ -123,6 +130,28 @@ class Follower:
                 going = (meds[2] - meds[0]) * np.sign(side[-1]) >= -.01
                 if same and going and sum(c.sum() for c in recent) >= 40:
                     total, self.rushing = sum(recent), True
+        # Contraataque de pocos (solo con el reloj corriendo; en un tiro libre el reloj está parado):
+        # 2 o 3 corren y el resto queda atrás. Se mira dónde "llegó" gente en el último medio segundo
+        # y se apunta ahí, al frente de la jugada, no al medio de todos.
+        lead = None
+        if not wide and len(self.history) >= 5:
+            arrived = np.clip(self.history[-1] - self.history[-4], 0, None)
+            before = np.clip(self.history[-2] - self.history[-5], 0, None)
+            base = self.median(sum(self.history))
+            a, b = self.median(arrived), self.median(before)
+            if a is not None and b is not None and base is not None and arrived.sum() >= .15 * self.history[-1].sum():
+                d, e = a - base, b - base
+                if abs(d) > .12 and np.sign(d) == np.sign(e) and abs(e) > .06 and (a - b) * np.sign(d) >= -.02:
+                    lead, self.rushing = a + np.sign(d) * .03, True
+        # Después del contraataque la jugada queda donde llegaron los que corrieron: se mantiene ahí un rato
+        # (aunque el resto siga atrás) en vez de volver al medio de todos.
+        if lead is not None:
+            self.lead_pos, self.lead_hold = lead, 3.0
+        elif self.lead_hold > 0 and not wide:
+            self.lead_hold -= dt
+            lead = self.lead_pos
+        else:
+            self.lead_hold = 0.
         spread = 1.
         if total is not None and total.sum() >= 40:
             cdf = np.cumsum(total) / total.sum()
@@ -131,6 +160,8 @@ class Follower:
             raw = min(max(.5 + (q(.5) - .5) * self.side_bias, 0.), 1.)
         else:
             raw = .5
+        if lead is not None:
+            raw = min(max(lead, 0.), 1.)
         # El punto a seguir se corre de forma gradual (unas décimas), nunca de golpe: sin tirones.
         self.target_center += (raw - self.target_center) * min(1., dt / .3)
         # Zoom: el reloj manda. Parado: abre enseguida. Cuando vuelve a correr: cierra en un segundo.

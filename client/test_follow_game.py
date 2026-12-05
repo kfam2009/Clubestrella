@@ -45,8 +45,17 @@ class FollowerTests(unittest.TestCase):
         self.run_frames(f, [players([250 + i % 3, 260, 270, 280 - i % 2, 290, 240, 265]) for i in range(150)])
         # Tiro libre: siete quietos en la derecha, dos corriendo hacia la izquierda.
         frames = [players([250, 260, 270, 280, 290, 240, 265, 200 - i * 2, 210 - i * 2]) for i in range(40)]
-        center, _ = self.run_frames(f, frames)
+        center, _ = self.run_frames(f, frames, wide=True)   # tiro libre: reloj parado
         self.assertGreater(center, .55)
+
+    def test_fast_break_follows_the_runners_not_the_ones_left_behind(self):
+        # Reloj corriendo: tres salen corriendo a la izquierda, cuatro quedan atrás en la derecha.
+        f = Follower(court_mask(FULL), pan_speed=.45, pan_accel=1.1)
+        self.run_frames(f, [players([])] * 5)
+        self.run_frames(f, [players([250 + i % 3, 260, 270, 280 - i % 2, 240, 265, 255]) for i in range(60)])
+        frames = [players([250, 262, 270, 280] + [max(40, 250 - i * 8), max(50, 260 - i * 8), max(45, 265 - i * 8)]) for i in range(20)]
+        center, _ = self.run_frames(f, frames)
+        self.assertLess(center, .45)
 
     def test_grey_referee_weighs_less_than_colored_players(self):
         def scene(players_x, referee_x):
