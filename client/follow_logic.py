@@ -6,7 +6,7 @@ Si el archivo nuevo tiene un error, se sigue usando el anterior.
 import numpy as np
 from PIL import Image, ImageDraw
 
-LOGIC_VERSION = '2026.12.05.1'
+LOGIC_VERSION = '2026.12.05.2'
 W, H = 320, 180
 
 
@@ -48,6 +48,7 @@ class Follower:
         self.wide_for = self.tight_for = 0.
         self.target_center = .5
         self.history = []
+        self.rushing = False
         self.opened_by_clock = False
         self.running_for = 0.
         self.stopped_for = 0.
@@ -93,6 +94,13 @@ class Follower:
             weight = weight * color_weight[1:-1, 1:-1]
         return weight.sum(axis=0)
 
+    @staticmethod
+    def median(cols):
+        if cols is None or cols.sum() < 10:
+            return None
+        cdf = np.cumsum(cols) / cols.sum()
+        return (np.searchsorted(cdf, .5) + 1) / (len(cols) + 2)
+
     def update(self, frame, wide=False, force_open=False):
         """frame: imagen 320x180. wide=True: reloj parado. force_open=True: siempre plano abierto
         (tablero apagado o reloj en el tiempo inicial)."""
@@ -101,6 +109,19 @@ class Follower:
         if cols is not None:
             self.history = (self.history + [cols])[-max(2, int(self.fps * 1.6)):]
         total = sum(self.history) if self.history else None
+        # Contraataque: si en las últimas lecturas la gente se fue toda hacia un lado, no esperar el promedio
+        # de 1,6 s; seguir solo el último medio segundo para arrancar enseguida.
+        self.rushing = False
+        if total is not None and len(self.history) >= 5 and total.sum() >= 40:
+            recent = self.history[-3:]
+            meds = [self.median(c) for c in recent]
+            full = self.median(total)
+            if None not in meds and full is not None:
+                side = [m - full for m in meds]
+                same = all(d > .08 for d in side) or all(d < -.08 for d in side)
+                going = (meds[2] - meds[0]) * np.sign(side[-1]) >= -.01
+                if same and going and sum(c.sum() for c in recent) >= 40:
+                    total, self.rushing = sum(recent), True
         spread = 1.
         if total is not None and total.sum() >= 40:
             cdf = np.cumsum(total) / total.sum()
@@ -155,7 +176,9 @@ class Follower:
         # Contra un borde va hasta el final (que la canasta quede bien adentro); en el medio, zona muerta.
         at_edge = goal <= half + 1e-6 or goal >= 1 - half - 1e-6
         dead = .005 if at_edge else .05
-        desired = 0. if abs(error) < dead else float(np.clip(error * .8 if not at_edge else np.sign(error) * max(abs(error) * .8, .03),
+        # Lejos, persigue con más ganas (antes iba siempre al 80 % de la distancia por segundo y llegaba tarde).
+        gain = .8 + 2.0 * far
+        desired = 0. if abs(error) < dead else float(np.clip(error * gain if not at_edge else np.sign(error) * max(abs(error) * gain, .03),
                                                                   -speed, speed))
         if abs(error) <= self.velocity ** 2 / (2 * self.pan_accel) and np.sign(error) == np.sign(self.velocity):
             desired = 0.
