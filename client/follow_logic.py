@@ -6,7 +6,7 @@ Si el archivo nuevo tiene un error, se sigue usando el anterior.
 import numpy as np
 from PIL import Image, ImageDraw
 
-LOGIC_VERSION = '2026.12.03.1'
+LOGIC_VERSION = '2026.12.05.1'
 W, H = 320, 180
 
 
@@ -149,8 +149,9 @@ class Follower:
         goal = min(max(self.target_center, half), 1 - half)
         error = goal - self.center
         # Jugada que se escapa (contraataque): el paneo acelera para alcanzarla, sin abrir el plano.
-        far = min(max((abs(error) - .12) / .15, 0.), 1.)
-        speed = self.pan_speed * (1 + .8 * far)
+        # Arranca a apurarse antes (8 % de la cancha) y llega al doble de la velocidad elegida.
+        far = min(max((abs(error) - .08) / .12, 0.), 1.)
+        speed = self.pan_speed * (1 + 1.0 * far)
         # Contra un borde va hasta el final (que la canasta quede bien adentro); en el medio, zona muerta.
         at_edge = goal <= half + 1e-6 or goal >= 1 - half - 1e-6
         dead = .005 if at_edge else .05
@@ -158,7 +159,8 @@ class Follower:
                                                                   -speed, speed))
         if abs(error) <= self.velocity ** 2 / (2 * self.pan_accel) and np.sign(error) == np.sign(self.velocity):
             desired = 0.
-        self.velocity += float(np.clip(desired - self.velocity, -self.pan_accel * (1 + far) * dt, self.pan_accel * (1 + far) * dt))
+        boost = self.pan_accel * (1 + 1.5 * far)
+        self.velocity += float(np.clip(desired - self.velocity, -boost * dt, boost * dt))
         self.center += self.velocity * dt
         if self.center < half:
             self.center, self.velocity = half, max(self.velocity, 0.)
