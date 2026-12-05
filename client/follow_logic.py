@@ -6,7 +6,7 @@ Si el archivo nuevo tiene un error, se sigue usando el anterior.
 import numpy as np
 from PIL import Image, ImageDraw
 
-LOGIC_VERSION = '2026.12.05.2'
+LOGIC_VERSION = '2026.12.05.3'
 W, H = 320, 180
 
 
@@ -42,6 +42,7 @@ class Follower:
         self.prev = None
         self.bg = None
         self.center, self.velocity = .5, 0.
+        self.desired_s = 0.
         self.width = 1.
         self.opened = True
         self.since_change = 99.
@@ -127,9 +128,11 @@ class Follower:
             cdf = np.cumsum(total) / total.sum()
             q = lambda p: (np.searchsorted(cdf, p) + 1) / (len(total) + 2)
             spread = q(.90) - q(.10)
-            self.target_center = min(max(.5 + (q(.5) - .5) * self.side_bias, 0.), 1.)
+            raw = min(max(.5 + (q(.5) - .5) * self.side_bias, 0.), 1.)
         else:
-            self.target_center = .5
+            raw = .5
+        # El punto a seguir se corre de forma gradual (unas décimas), nunca de golpe: sin tirones.
+        self.target_center += (raw - self.target_center) * min(1., dt / .3)
         # Zoom: el reloj manda. Parado: abre enseguida. Cuando vuelve a correr: cierra en un segundo.
         # Durante el juego, abrir o cerrar por cómo está repartido exige que se sostenga y espera entre cambios.
         self.since_change += dt
@@ -177,13 +180,15 @@ class Follower:
         at_edge = goal <= half + 1e-6 or goal >= 1 - half - 1e-6
         dead = .005 if at_edge else .05
         # Lejos, persigue con más ganas (antes iba siempre al 80 % de la distancia por segundo y llegaba tarde).
-        gain = .8 + 2.0 * far
+        gain = .8 + 1.2 * far
         desired = 0. if abs(error) < dead else float(np.clip(error * gain if not at_edge else np.sign(error) * max(abs(error) * gain, .03),
                                                                   -speed, speed))
         if abs(error) <= self.velocity ** 2 / (2 * self.pan_accel) and np.sign(error) == np.sign(self.velocity):
             desired = 0.
-        boost = self.pan_accel * (1 + 1.5 * far)
-        self.velocity += float(np.clip(desired - self.velocity, -boost * dt, boost * dt))
+        boost = self.pan_accel * (1 + .75 * far)
+        # La velocidad buscada también cambia de a poco: arranca suave, toma ritmo y frena suave (sin tirón).
+        self.desired_s += (desired - self.desired_s) * min(1., dt / .3)
+        self.velocity += float(np.clip(self.desired_s - self.velocity, -boost * dt, boost * dt))
         self.center += self.velocity * dt
         if self.center < half:
             self.center, self.velocity = half, max(self.velocity, 0.)
