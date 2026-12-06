@@ -108,7 +108,7 @@ class EndToEnd(unittest.TestCase):
         Image.new('RGBA', (900, 900), (200, 0, 0, 255)).save(cls.logo_dir / 'Pacífico.png')
         Image.new('RGB', (300, 200), (0, 0, 200)).save(cls.logo_dir / 'Liga' / 'Provincial.jpg')
         cls.logos = LogoLibrary(cls.logo_dir)
-        cls.agent = RemoteAdmin({'cloud_url': cls.base, 'ingest_token': TOKEN}, graphic=cls.graphic, follower=cls.follower, obs_factory=FakeOBS, logos=cls.logos)
+        cls.agent = RemoteAdmin({'cloud_url': cls.base, 'ingest_token': TOKEN, 'schedule_path': str(Path(cls.tmp.name) / 'prog.json')}, graphic=cls.graphic, follower=cls.follower, obs_factory=FakeOBS, logos=cls.logos)
         cls.agent.start()
         # "Celular": login con cookie
         body = json.dumps({'password': PASSWORD}).encode()
@@ -197,6 +197,50 @@ class EndToEnd(unittest.TestCase):
         self.assertNotIn('abcd-efgh', json.dumps(st))
         self.assertEqual(self.run_command('stream', {'action': 'stop'})['message'], 'Transmisión detenida')
         self.assertFalse(FakeOBS.state['live'])
+
+
+    def test_5_schedule(self):
+        import datetime
+        FakeOBS.state['live'] = False
+        now = datetime.datetime.now().replace(second=0, microsecond=0)
+        soon = (now + datetime.timedelta(minutes=10)).strftime('%Y-%m-%dT%H:%M')
+        r = self.run_command('scheduleAdd', {'start': soon, 'server': 'rtmp://a.rtmp.youtube.com/live2', 'key': 'prog-clave-5555'})
+        self.assertEqual(r['state'], 'ok', r)
+        past = (now - datetime.timedelta(hours=1)).strftime('%Y-%m-%dT%H:%M')
+        self.assertEqual(self.run_command('scheduleAdd', {'start': past, 'server': 'rtmp://x/live', 'key': 'abcd1234'})['state'], 'error')
+        time.sleep(2.5)
+        st = self.admin('/api/admin/state')
+        sched = st['agent']['schedule']
+        self.assertEqual([(e['start'], e['keyHint'], e['state']) for e in sched], [(soon, '5555', 'pending')])
+        self.assertNotIn('prog-clave', json.dumps(st))
+        # Llega la hora (simulada): pone URL y clave en OBS e inicia
+        real_now = self.agent.now
+        self.agent.now = lambda: now + datetime.timedelta(minutes=10, seconds=20)
+        try:
+            self.assertTrue(self.agent.run_schedule_once())
+        finally:
+            self.agent.now = real_now
+        self.assertTrue(FakeOBS.state['live'])
+        self.assertEqual(FakeOBS.state['config']['key'], 'prog-clave-5555')
+        entry = self.agent.load_schedule()[0]
+        self.assertEqual((entry['state'], entry['key']), ('done', ''))
+        FakeOBS.state['live'] = False
+        # Una vencida (PC apagada más de 30 min) no arranca tarde
+        later = (now + datetime.timedelta(minutes=20)).strftime('%Y-%m-%dT%H:%M')
+        self.run_command('scheduleAdd', {'start': later, 'server': 'rtmp://x/live', 'key': 'abcd1234'})
+        self.agent.now = lambda: now + datetime.timedelta(minutes=60)
+        try:
+            self.assertIsNone(self.agent.run_schedule_once())
+        finally:
+            self.agent.now = real_now
+        self.assertFalse(FakeOBS.state['live'])
+        self.assertEqual([e['state'] for e in self.agent.load_schedule()], ['done', 'missed'])
+        # Quitar una programada
+        third = (now + datetime.timedelta(days=1)).strftime('%Y-%m-%dT%H:%M')
+        self.run_command('scheduleAdd', {'start': third, 'server': 'rtmp://x/live', 'key': 'abcd1234'})
+        entry = [e for e in self.agent.load_schedule() if e['start'] == third][0]
+        self.assertEqual(self.run_command('scheduleDelete', {'id': entry['id']})['state'], 'ok')
+        self.assertNotIn(third, [e['start'] for e in self.agent.load_schedule()])
 
 
 if __name__ == '__main__':

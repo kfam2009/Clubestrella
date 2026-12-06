@@ -5,6 +5,10 @@ nombres y escudos, mostrar/ocultar marcador, Seguir juego, iniciar/detener trans
 La clave de transmisión nunca vuelve a Render: solo se informan sus últimos 4 caracteres.
 """
 import base64
+import datetime
+import os
+import uuid
+from pathlib import Path
 import hashlib
 import json
 import logging
@@ -25,7 +29,10 @@ STREAM_WRITE = {'StartStream', 'StopStream', 'SetStreamServiceSettings'}
 SERVER_RE = re.compile(r'^(rtmps?|srt)://[^\s"\'<>]+$', re.I)
 KEY_RE = re.compile(r'^[^\s"\'<>]{4,300}$')
 FOLLOW_TEXT = {'fixed': 'Cámara fija', 'follow': 'Seguir juego', 'test': 'Prueba sin aire'}
-VERSION = '2026.12.04.2'
+VERSION = '2026.12.05.1'
+SCHEDULE_PATH = Path(__file__).with_name('.programacion.json')
+START_RE = re.compile(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$')
+LATE_LIMIT = 30 * 60   # si la PC estaba apagada, hasta 30 minutos tarde todavía arranca
 
 
 class StreamOBS(OBS):
@@ -76,6 +83,108 @@ class RemoteAdmin:
         self.config_cache = None
         self.config_at = 0
         self.message = 'Panel del administrador: conectando'
+        self.schedule_path = Path(config.get('schedule_path') or SCHEDULE_PATH)
+        self.schedule_lock = threading.Lock()
+        self.now = datetime.datetime.now
+
+    # --- programación (queda guardada en la PC del club) ---
+    def load_schedule(self):
+        try:
+            data = json.loads(self.schedule_path.read_text(encoding='utf-8'))
+            return [e for e in data if isinstance(e, dict) and START_RE.match(str(e.get('start', '')))]
+        except Exception:
+            return []
+
+    def save_schedule(self, entries):
+        tmp = self.schedule_path.with_suffix('.tmp')
+        tmp.write_text(json.dumps(entries, ensure_ascii=False, indent=1), encoding='utf-8')
+        os.replace(tmp, self.schedule_path)
+
+    def schedule_add(self, start, server, key):
+        start, server, key = str(start), str(server).strip(), str(key).strip()
+        if not START_RE.match(start):
+            raise ValueError('Fecha u hora inválida')
+        when = datetime.datetime.strptime(start, '%Y-%m-%dT%H:%M')
+        if when < self.now() - datetime.timedelta(minutes=1):
+            raise ValueError('Esa fecha y hora ya pasó')
+        if not SERVER_RE.match(server) or len(server) > 300:
+            raise ValueError('La URL debe empezar con rtmp://, rtmps:// o srt://')
+        if not KEY_RE.match(key):
+            raise ValueError('Falta la clave de transmisión')
+        with self.schedule_lock:
+            entries = self.load_schedule()
+            if len([e for e in entries if e.get('state') == 'pending']) >= 30:
+                raise ValueError('Demasiadas transmisiones programadas')
+            entries.append({'id': uuid.uuid4().hex[:10], 'start': start, 'server': server, 'key': key, 'state': 'pending', 'message': ''})
+            self.save_schedule(entries)
+        return f"Programada para el {when:%d/%m} a las {when:%H:%M}"
+
+    def schedule_delete(self, entry_id):
+        with self.schedule_lock:
+            entries = self.load_schedule()
+            kept = [e for e in entries if e.get('id') != entry_id]
+            if len(kept) == len(entries):
+                raise ValueError('Esa transmisión ya no está en la programación')
+            self.save_schedule(kept)
+        return 'Transmisión quitada de la programación'
+
+    def schedule_public(self):
+        """Lo que ve el administrador: sin la clave (solo los últimos 4 caracteres)."""
+        out = []
+        for e in sorted(self.load_schedule(), key=lambda e: e['start']):
+            out.append({'id': e.get('id', ''), 'start': e['start'], 'server': str(e.get('server', ''))[:200],
+                        'keyHint': key_hint(e.get('key', '')), 'state': e.get('state', 'pending'), 'message': str(e.get('message', ''))[:160]})
+        return out[-40:]
+
+    def run_schedule_once(self):
+        now = self.now()
+        with self.schedule_lock:
+            entries = self.load_schedule()
+            due = None
+            changed = False
+            for e in entries:
+                if e.get('state') != 'pending':
+                    continue
+                when = datetime.datetime.strptime(e['start'], '%Y-%m-%dT%H:%M')
+                if when > now:
+                    continue
+                if (now - when).total_seconds() > LATE_LIMIT:
+                    e['state'], e['message'] = 'missed', 'No arrancó: a esa hora el lector u OBS no estaban abiertos'
+                    changed = True
+                elif due is None:
+                    due = e
+            # Las terminadas de hace más de 2 días se borran solas.
+            old = now - datetime.timedelta(days=2)
+            kept = [e for e in entries if e.get('state') == 'pending' or datetime.datetime.strptime(e['start'], '%Y-%m-%dT%H:%M') > old]
+            if changed or len(kept) != len(entries):
+                self.save_schedule(kept)
+        if due is None:
+            return None
+        try:
+            if self.stream_status()['active']:
+                ok, message = False, 'No arrancó: ya había una transmisión al aire'
+            else:
+                self.set_stream_config(due['server'], due['key'])
+                message, ok = self.stream('start'), True
+        except Exception as exc:
+            ok, message = False, 'No arrancó: ' + (str(exc) or 'error de OBS')[:120]
+        with self.schedule_lock:
+            entries = self.load_schedule()
+            for e in entries:
+                if e.get('id') == due['id']:
+                    e['state'], e['message'] = ('done' if ok else 'error'), message
+                    e['key'] = ''  # ya usada: no queda guardada
+            self.save_schedule(entries)
+        logging.info('Programación %s: %s', due['start'], 'arrancó' if ok else 'falló')
+        return ok
+
+    def run_schedule(self):
+        while not self.stopped.is_set():
+            try:
+                self.run_schedule_once()
+            except Exception:
+                logging.exception('Programación')
+            self.stopped.wait(5)
 
     # --- HTTP hacia Render ---
     def http(self, method, path, body=None, kind='application/json', timeout=8):
@@ -157,6 +266,10 @@ class RemoteAdmin:
             return self.stream(data.get('action'))
         if kind == 'streamConfig':
             return self.set_stream_config(data.get('server', ''), data.get('key', ''))
+        if kind == 'scheduleAdd':
+            return self.schedule_add(data.get('start', ''), data.get('server', ''), data.get('key', ''))
+        if kind == 'scheduleDelete':
+            return self.schedule_delete(str(data.get('id', '')))
         raise ValueError('Orden desconocida')
 
     def stream(self, action):
@@ -251,6 +364,11 @@ class RemoteAdmin:
                 status['logosHash'] = self.logos.catalog()['hash']
             except Exception:
                 pass
+        try:
+            status['schedule'] = self.schedule_public()
+            status['clock'] = self.now().strftime('%Y-%m-%dT%H:%M')
+        except Exception:
+            pass
         settings = read_graphic_settings()
         status['settingsHash'] = settings_hash(settings)
         return status, settings
@@ -292,7 +410,7 @@ class RemoteAdmin:
             self.stopped.wait(max(.3, 2 - (time.monotonic() - started)))
 
     def start(self):
-        for target in (self.run_commands, self.run_status):
+        for target in (self.run_commands, self.run_status, self.run_schedule):
             threading.Thread(target=target, daemon=True).start()
 
     def close(self):

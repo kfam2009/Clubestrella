@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#111111"><meta name="robots" content="noindex">
-<title>Club Estrella · Administrador</title><link rel="icon" href="assets/panelgo-logo.png"><link rel="stylesheet" href="admin.css?v=2"></head>
+<title>Club Estrella · Administrador</title><link rel="icon" href="assets/panelgo-logo.png"><link rel="stylesheet" href="admin.css?v=3"></head>
 <body>
 <header class="top"><img src="assets/panelgo-logo.png" alt="Panel Go"><div><strong>Club Estrella</strong><span>Administrador</span></div><span id="pc" class="pill" data-state="off">PC del club</span></header>
 
@@ -27,6 +27,19 @@
       <label>Clave de transmisión<span class="keyrow"><input id="streamKey" type="password" autocomplete="off" spellcheck="false" placeholder="Pegá la clave"><button type="button" id="showKey" aria-label="Mostrar clave">Ver</button></span></label>
       <p class="hint">Si dejás la clave vacía se mantiene la que ya está en OBS. Solo se puede cambiar fuera del aire.</p>
       <button id="streamConfigButton" type="button">Guardar en OBS</button>
+    </details>
+  </section>
+
+  <section class="card" id="scheduleCard">
+    <div class="head"><h2>Programación</h2><span class="hint" id="pcClock"></span></div>
+    <p class="hint">A la hora indicada la PC del club pone la URL y la clave en OBS e inicia la transmisión sola. El lector y OBS tienen que estar abiertos.</p>
+    <ul id="scheduleList" class="schedule"></ul>
+    <details class="sub" id="scheduleBox"><summary>Programar una transmisión</summary>
+      <div class="when"><label>Fecha<input id="schedDate" type="date"></label><label>Hora de inicio<input id="schedTime" type="time"></label></div>
+      <label>URL del servidor<input id="schedServer" inputmode="url" autocomplete="off" spellcheck="false" placeholder="rtmp://a.rtmp.youtube.com/live2"></label>
+      <div class="quick"><button type="button" data-sched-server="rtmp://a.rtmp.youtube.com/live2">YouTube</button><button type="button" data-sched-server="rtmps://live-api-s.facebook.com:443/rtmp/">Facebook</button></div>
+      <label>Clave de transmisión<span class="keyrow"><input id="schedKey" type="password" autocomplete="off" spellcheck="false" placeholder="Pegá la clave"><button type="button" id="showSchedKey">Ver</button></span></label>
+      <button id="schedButton" type="button" class="big">Programar</button>
     </details>
   </section>
 
@@ -70,5 +83,5 @@
 <dialog id="gallery" class="gallery"><div class="ghead"><strong id="galleryTitle">Elegir escudo</strong><button type="button" id="galleryClose" aria-label="Cerrar">✕</button></div>
 <input id="gallerySearch" type="search" placeholder="Buscar equipo" autocomplete="off"><div id="galleryGrid" class="grid"></div><p id="galleryEmpty" class="hint" hidden></p></dialog>
 <dialog id="confirm"><form method="dialog"><p id="confirmText"></p><div class="actions"><button value="no">Cancelar</button><button value="yes" class="danger" id="confirmYes">Confirmar</button></div></form></dialog>
-<script src="admin.js?v=2"></script>
+<script src="admin.js?v=3"></script>
 </body></html>

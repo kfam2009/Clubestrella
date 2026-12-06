@@ -62,6 +62,19 @@ export function cleanCommand(body) {
     if (!['start', 'stop'].includes(data.action)) throw new Error('Accion de transmision invalida');
     return { type, data: { action: data.action } };
   }
+  if (type === 'scheduleAdd') {
+    const start = typeof data.start === 'string' ? data.start : '';
+    const server = typeof data.server === 'string' ? data.server.trim() : '';
+    const key = typeof data.key === 'string' ? data.key.trim() : '';
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(start)) throw new Error('Fecha u hora invalida');
+    if (!validStreamServer(server)) throw new Error('La URL debe empezar con rtmp://, rtmps:// o srt://');
+    if (!validStreamKey(key)) throw new Error('Falta la clave de transmision');
+    return { type, data: { start, server, key } };
+  }
+  if (type === 'scheduleDelete') {
+    if (typeof data.id !== 'string' || !/^[a-z0-9]{1,40}$/.test(data.id)) throw new Error('Programacion invalida');
+    return { type, data: { id: data.id } };
+  }
   if (type === 'streamConfig') {
     const server = typeof data.server === 'string' ? data.server.trim() : '';
     const key = typeof data.key === 'string' ? data.key.trim() : '';
@@ -163,6 +176,10 @@ export class AdminChannel extends EventEmitter {
       stream: pick(body.stream, ['active', 'reconnecting', 'timecode', 'skipped', 'total', 'kbps', 'error']),
       streamConfig: pick(body.streamConfig, ['type', 'server', 'keyHint', 'error']),
       follow: pick(body.follow, ['mode', 'status', 'connected']),
+      clock: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(body.clock || '') ? body.clock : '',
+      schedule: Array.isArray(body.schedule) ? body.schedule.slice(0, 40).map(e => ({
+        id: text(e?.id).slice(0, 40), start: text(e?.start).slice(0, 16), server: text(e?.server), keyHint: text(e?.keyHint).slice(0, 4),
+        state: ['pending', 'done', 'error', 'missed'].includes(e?.state) ? e.state : 'pending', message: text(e?.message) })) : [],
     };
     this.agentAt = this.now();
     if (typeof body.settingsHash === 'string' && body.settingsHash !== this.settingsHash) this.settings = null;

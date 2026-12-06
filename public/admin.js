@@ -96,6 +96,8 @@ function render() {
   });
   $('followStatus').textContent = !online ? '--' : !f ? 'Seguir juego no disponible en este lector' : f.connected === false ? 'Sin conexión con OBS' : f.mode === 'test' ? 'En prueba desde la PC del club' : (f.status || '');
 
+  renderSchedule(online);
+  if (!pendingType('scheduleAdd')) $('schedButton').disabled = !online;
   if (!dirty && admin?.settings) fillMatch(admin.settings);
   $('logoHint').textContent = !online ? '' : admin?.logosCount ? `${admin.logosCount} escudos en la PC del club: tocá Elegir o escribí el nombre del equipo.` : 'No hay escudos en la carpeta de la PC del club.';
   loadLibrary();
@@ -225,6 +227,49 @@ $('streamConfigButton').addEventListener('click', async () => {
   const id = await send('streamConfig', { server, key }, { label: 'URL y clave', button: $('streamConfigButton') });
   if (id) pending.get(id).onOk = () => { $('streamKey').value = ''; $('streamKey').type = 'password'; $('showKey').textContent = 'Ver'; };
 });
+
+// --- programación ---
+const STATE_TEXT = { pending: ['PROGRAMADA', 'on'], done: ['ARRANCÓ', 'off'], error: ['NO ARRANCÓ', 'warn'], missed: ['NO ARRANCÓ', 'warn'] };
+let scheduleKey = '';
+function renderSchedule(online) {
+  const list = admin?.agent?.schedule || [];
+  const pc = admin?.agent?.clock;
+  $('pcClock').textContent = online && pc ? 'Hora de la PC: ' + pc.slice(11) : '';
+  const key = JSON.stringify(list) + online;
+  if (key === scheduleKey) return; scheduleKey = key;
+  const ul = $('scheduleList');
+  if (!list.length) { ul.innerHTML = '<li class="empty">No hay transmisiones programadas</li>'; return; }
+  ul.replaceChildren(...list.map(e => {
+    const li = document.createElement('li'); li.dataset.state = e.state;
+    const [date, time] = e.start.split('T'), [y, m, d] = date.split('-');
+    const t = document.createElement('span'); t.className = 't'; t.textContent = `${d}/${m} · ${time}`;
+    const st = document.createElement('span'); st.className = 'pill st'; [st.textContent, st.dataset.state] = STATE_TEXT[e.state] || ['', 'off'];
+    const info = document.createElement('span'); info.className = 'd';
+    info.textContent = `${e.server}${e.keyHint ? ' · clave …' + e.keyHint : ''}${e.message ? ' — ' + e.message : ''}`;
+    li.append(t, st, info);
+    if (e.state === 'pending') {
+      const del = document.createElement('button'); del.type = 'button'; del.textContent = 'Quitar'; del.disabled = !online;
+      del.addEventListener('click', async () => {
+        if (await confirmBox(`¿Quitar la transmisión del ${d}/${m} a las ${time}?`, 'Quitar')) send('scheduleDelete', { id: e.id }, { label: 'Quitar programación', button: del });
+      });
+      li.append(del);
+    }
+    return li;
+  }));
+}
+document.querySelectorAll('[data-sched-server]').forEach(b => b.addEventListener('click', () => { $('schedServer').value = b.dataset.schedServer; }));
+$('showSchedKey').addEventListener('click', () => {
+  const k = $('schedKey'); k.type = k.type === 'password' ? 'text' : 'password'; $('showSchedKey').textContent = k.type === 'password' ? 'Ver' : 'Ocultar';
+});
+$('schedButton').addEventListener('click', async () => {
+  const date = $('schedDate').value, time = $('schedTime').value, server = $('schedServer').value.trim(), key = $('schedKey').value.trim();
+  if (!date || !time) { toast('Elegí la fecha y la hora de inicio', 'error'); return; }
+  if (!/^(rtmps?|srt):\/\/\S+$/i.test(server)) { toast('La URL debe empezar con rtmp://, rtmps:// o srt://', 'error'); return; }
+  if (key.length < 4) { toast('Falta la clave de transmisión', 'error'); return; }
+  const id = await send('scheduleAdd', { start: `${date}T${time.slice(0, 5)}`, server, key }, { label: 'Programar transmisión', button: $('schedButton') });
+  if (id) pending.get(id).onOk = () => { $('schedKey').value = ''; $('schedKey').type = 'password'; $('showSchedKey').textContent = 'Ver'; $('scheduleBox').open = false; };
+});
+(() => { const n = new Date(), p = v => String(v).padStart(2, '0'); $('schedDate').value = `${n.getFullYear()}-${p(n.getMonth() + 1)}-${p(n.getDate())}`; })();
 
 // --- ciclo ---
 async function tick() {
